@@ -1,0 +1,34 @@
+NiSA Launcher
+Copyright 2026 ybshayu
+
+This product includes software developed by the project author and is
+licensed under the Apache License, Version 2.0 (see LICENSE).
+
+DISCLAIMER / 商标与归属声明
+
+This is an unofficial community project. It is not affiliated with, endorsed
+by, or connected to Nissan Motor Co., Ltd., HSAE, or AutoNavi (Amap) in any
+way. NISSAN, QASHQAI, 逍客, 高德 and other trademarks belong to their
+respective owners; any mention in this repository is solely for describing
+device compatibility and interoperability, and does not constitute
+trademark use.
+
+本项目为社区非官方作品,与东风日产、HSAE、高德等公司无任何隶属、合作或认可关系。
+相关商标归其各自权利人所有;仓库中的提及仅用于描述设备兼容性与互操作性。
+
+INTEROPERABILITY / 互操作说明
+
+This project interoperates with the target head-unit platform through
+publicly reachable binder service names and standard broadcast protocols.
+It does not include or distribute any firmware files, vendor SDKs, or
+decompiled third-party code. Weather data is fetched from Amap's public
+key-free web endpoint.
+
+本项目不含、不分发任何固件文件、厂商 SDK 或第三方反编译代码;与车机系统及
+高德车机版的互操作仅依赖公开的 binder 服务名与标准广播协议,天气数据来自
+高德公开免 key 接口。
+
+THIRD-PARTY ASSETS / 素材说明
+
+All bundled image assets (303 files) were originally drawn or generated for
+this project and are distributed under the same license as the code.

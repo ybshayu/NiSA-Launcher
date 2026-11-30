@@ -1,0 +1,35 @@
+# 构建产物（APK 在 build/out/ 和交付目录另存带版本号的副本）
+launcher/build/
+*.apk
+
+# 临时目录
+_scratch/
+*.tmp
+
+# 编辑器
+.idea/
+*.iml
+.vscode/
+
+# 演示场景截图（由 adb 广播脚本复现，不入库）
+_demo/
+
+# 冒烟测试截图（数百张 PNG，验收留档，不入库）
+_shots/
+
+# 构建时由 CHANGELOG.md 生成，打进 APK assets（设置→关于/更新记录）
+launcher/app/src/main/assets/changelog.txt
+
+# JVM 崩溃日志（构建时 javac 偶发）
+hs_err_pid*.log
+replay_pid*.log
+
+launcher/keystore/
+
+__pycache__/
+*.pyc
+regress/
+ui-prototype/
+
+# 构建产物副本
+launcher/build/out/

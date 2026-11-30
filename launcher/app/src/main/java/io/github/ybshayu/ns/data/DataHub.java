@@ -1,0 +1,1902 @@
+package io.github.ybshayu.ns.data;
+
+import android.content.Context;
+import android.content.IntentFilter;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+
+import io.github.ybshayu.ns.HsaeService;
+import io.github.ybshayu.ns.recv.A2dpMusicReceiver;
+import io.github.ybshayu.ns.recv.ANaviReceiver;
+import io.github.ybshayu.ns.binder.BtMusicClient;
+import io.github.ybshayu.ns.binder.RadioClient;
+import io.github.ybshayu.ns.binder.SourceClient;
+import io.github.ybshayu.ns.binder.UsbMusicClient;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * Central data bus. Receivers and Binder callbacks write snapshots here and
+ * notify domain listeners - always on the main thread. The UI layer knows
+ * nothing about broadcasts or Binders, only about DataHub.
+ *
+ * All field names below were verified against the 0910 real-car log
+ * (8397 lines, probe-20260910-153227.txt).
+ */
+public final class DataHub {
+
+    private static DataHub sInstance;
+
+    private final Context ctx;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    // ---------------------------------------------------------------- data
+
+    /** 60073 traffic light. status: 1 red / 4 green / -1 invalid. */
+    public static final class TrafficLight {
+        public int status = -99;
+        public int redLeft, greenLast, dir, waitRound;
+        public long updatedMs;
+        // 灯灭（status=-99）或引导段切换的时刻，UI 拿它做极短冷却。
+        // v2.1.7：实车统计（66 次过路口）证明下一盏灯中位 2.5 秒就到，
+        // 原来的 8 秒冷却会把 97% 的「下一个路口」吞掉，现降为 1 秒，
+        // 只压掉亚秒级翻回。见 tlVisible()。
+        public long clearedAt;
+
+        /**
+         * v3.3.3: 6 s was shorter than the gap between frames on this car
+         * (60073 arrives 13~64 times a minute, i.e. up to 4.6 s apart), so the
+         * lamp kept vanishing mid-count. It now stays up until the countdown
+         * runs out or a new state arrives.
+         *
+         * v3.5.7: tightened 20 s -> 10 s. The old window kept a far lamp on
+         * screen long after its crossing was behind us (user report 1A:
+         * "a light where there is none"). 10 s still covers the observed
+         * 4.6 s worst-case frame gap.
+         */
+        public boolean fresh() {
+            return SystemClock.elapsedRealtime() - updatedMs < 10000;
+        }
+
+        /**
+         * v3.3.3: countdown derived from the last frame minus the time since,
+         * so the number ticks locally every second instead of jumping every
+         * time a frame lands. Previously the raw value was shown as-is, which
+         * is why a 5 s old frame displayed a 5 s old number.
+         *
+         * v3.5.6: green phase now shows its full remaining time, not just the
+         * 3 s tail. 20260917 real-car logs proved greenLightLastSecond is
+         * a constant 3 while redLightCountDownSeconds ticks the CURRENT phase
+         * down (green 18->2 then red): during green, base on redLeft (falling
+         * back to greenLast when a frame carries 0).
+         *
+         * v3.5.7: subtract a 3 s lead. The user measured our countdown running
+         * ~3 s behind Amap's own display repeatedly (1B) - the 60073 payload
+         * carries the phase length, not Amap's displayed remainder. A constant
+         * 3 s offset is the real-car calibration.
+         */
+        public int leftNow() {
+            int base;
+            if (status == 1) base = redLeft;
+            else if (status == 4) base = redLeft > 0 ? redLeft : greenLast;
+            else base = 0;
+            if (base <= 0) return 0;
+            long elapsed = (SystemClock.elapsedRealtime() - updatedMs) / 1000;
+            return (int) Math.max(0, base - elapsed - 3);
+        }
+    }
+
+    /** v3.3.3: 13011 TMC segment - traffic conditions on the route ahead. */
+    public static final class TmcSeg {
+        public int number;
+        public int distance;
+        public int percent;
+        public int status;
+    }
+
+    public static final class Tmc {
+        public boolean enabled;
+        public int finishDis = -1, residualDis = -1, totalDis = -1;
+        public TmcSeg[] segs = new TmcSeg[0];
+        public long updatedMs;
+
+        public boolean fresh() {
+            return SystemClock.elapsedRealtime() - updatedMs < 60000;
+        }
+    }
+
+    /** 10001 navigation guide (also delivered while cruising). */
+    public static final class Guide {
+        public String curRoad = "";
+        public String nextRoad = "";
+        public String nextNextRoad = "";
+        public int icon = -1, newIcon = -1, nextNextIcon = -1;
+        public int segRemainDis = -1, segRemainTime = -1;
+        public int routeRemainDis = -1, routeRemainTime = -1;
+        public int limitedSpeed, cameraDist = -1, cameraType = -1, cameraSpeed = -1;
+        public int curSpeed = -1;
+        public int direction = -1;      // CAR_DIRECTION (heading, for turn debugging)
+        /* ---- v1.9.11: 对齐参考桌面的 10001 字段（原来没接的三个）---- */
+        public int routeAllDis = -1, routeAllTime = -1;  // ROUTE_ALL_DIS/TIME 全程里程·时间
+        public int roundaboutNum = 0;                    // ROUNG_ABOUT_NUM 环岛第几个出口（1~10）
+        public long updatedMs;
+        public boolean fresh() {
+            return SystemClock.elapsedRealtime() - updatedMs < 30000;
+        }
+        // ---- v2.6.0: cruise-mode extras (60021 + 10019, real-car verified) ----
+        public String cruiseRoad = "";  // 60021 curRoadName; cruises only
+        public long cruiseRoadAt;
+        public int amapState = -1;      // 10019 EXTRA_STATE: 40 cruising / 15 navigating
+        public long amapStateAt;
+        /** 10019 recently said "cruising" (Amap alive, no destination). */
+        public boolean cruiseActive() {
+            return amapState == 40
+                    && SystemClock.elapsedRealtime() - amapStateAt < 60000;
+        }
+        /**
+         * 最近收到过 60021 巡航帧（**只看时间戳**，与参考桌面逐字一致）。
+         *
+         * v1.7.8：退回 参考桌面的原始判据。我之前在这里加了"空路名不算"的长度检查——
+         * 那是把调用点的职责塞进了判据里，属于对实车验证过的代码的擅自改动。
+         * 参考桌面的做法是判据只管时间戳，**空路名由调用点自己判**
+         * （它 bindNav 里就是 `g.cruiseRoadFresh() && g.cruiseRoad.length() > 0`）。
+         * 本项目的调用点同样都带长度检查。
+         */
+        public boolean cruiseRoadFresh() {
+            return SystemClock.elapsedRealtime() - cruiseRoadAt < 30000;
+        }
+        /** Camera/e-eye warning still worth showing (cruise + navigation). */
+        public boolean cameraFresh() {
+            return cameraDist >= 0
+                    && SystemClock.elapsedRealtime() - updatedMs < 30000;
+        }
+    }
+
+    /** 13012 lane row. trafficLaneType: -1 invalid / 0 straight / rest TBD on car. */
+    public static final class Lane {
+        public int number, type = -1;
+        public int backIcon = -1;   // drive_way_lane_Back_icon (real turn icon, v2.4.0)
+        public boolean advised;
+        public long updatedMs;
+    }
+
+    /** Bluetooth music, dual channel (A2DP broadcast + BTMusic binder). */
+    public static final class Music {
+        public String lyricLine = "";
+        public String title = "", artist = "", album = "";
+        public long durationMs;
+        public boolean playing;
+        public long trackStartMs;   // for progress estimation
+        public long playedMs;       // accumulated while playing
+        public long lastPauseMs;
+        // v3.5.6: last time ANY AVRCP metadata landed. BluetoothAdapter.isEnabled()
+        // reports false on this head unit even while BT music streams (20260917
+        // real-car logs), so ConnectivityProvider falls back to this as a live proof.
+        public long lastMetaAt;
+
+        /* ---- v2.8.0 多音源 ----
+         * music 这个对象永远是「蓝牙槽」，由 A2dpMusicReceiver / BtMusicClient 写，
+         * 那些方法一行都没改。USB 和收音机各自是独立对象（usbSlot / radioSlot），
+         * 由 arbitrate() 决定 hub.now 指向谁。
+         * 绝不让 USB/FM 写 music —— 会污染 ConnectivityProvider 的 lastMetaAt
+         * 和 ScenarioEngine 的 playing 判断。 */
+        public int source = 4;          // SourceClient.SRC_BT_MUSIC（蓝牙槽的固定值）
+        public int band = -1;           // FM: 1=AM1 2=AM2 3=FM1 4=FM2 5=FM3
+        public double freq = -1;        // FM: 90.5
+        public boolean stereo;          // FM: 立体声（Client 层已做 3 秒滞回压抖）
+        public long presetIndex = -1;   // FM: 预设位序
+        /** >=0 表示有真实进度（USB），-1 表示沿用蓝牙那套「playedMs + 流逝时间」估算。 */
+        public long realPosMs = -1;
+
+        public boolean hasData() {
+            return title.length() > 0 || lyricLine.length() > 0;
+        }
+        public int progressSec() {
+            if (realPosMs >= 0) {
+                long cap = durationMs > 0 ? durationMs : realPosMs;
+                return (int) (Math.min(realPosMs, Math.max(0, cap)) / 1000L);
+            }
+            if (durationMs <= 0) return 0;
+            long ms = playing
+                    ? playedMs + (SystemClock.elapsedRealtime() - trackStartMs)
+                    : playedMs;
+            return (int) Math.min(durationMs, Math.max(0, ms)) / 1000;
+        }
+    }
+
+    /** Vehicle bus snapshot (binder callbacks + polling fallback). */
+    public static final class Car {
+        public int speed = -1, rpm = -1, fuelPercent = -1, avgFuel = -1;
+        public int batteryPercent = -1, gear = -1, parkState = -1;
+        public long totalMileage = -1;
+        public boolean[] doors = new boolean[5];
+        public boolean ign, acc;
+        public boolean beamLight, highBeam, rearLight, frontFog;
+        public boolean illKnown;      // true once an ILL frame arrived
+        public boolean serviceOnline;
+        public long updatedMs;
+
+        // ---- v2.4.0: diagnose channel (IBINDER_DIAGNOSE) ----
+        public int[] diagDoors = {-1, -1, -1, -1, -1}; // FL,FR,RL,RR,trunk raw
+        public int lights = -1;                      // raw lights bitfield
+        public boolean diagOnline, doorsKnown;
+    }
+
+    /**
+     * 天气快照（高德官网接口，见 {@link WeatherProvider}）。
+     *
+     * 车机上的规矩：**没有数据就整段隐藏**，不做 `--` 占位；
+     * 超过 12 小时没更新过的旧数据也不显示——宁可空着，不能拿昨天的天气糊弄人。
+     */
+    public static final class Weather {
+        public String city = "";
+        public String text = "";          // 晴 / 多云 / 阴 / 小雨…
+        public int code = -1;             // 高德 weather_code（决定图标）
+        public int temp = Integer.MIN_VALUE;
+        public int tempMax = Integer.MIN_VALUE, tempMin = Integer.MIN_VALUE;
+        public String windDir = "", windPower = "";
+        public String reportTime = "";    // 接口给的数据时间
+        public long updatedMs;            // 本地取到的时刻（开机计时）
+        public long fetchedAtMs;          // 本地取到的时刻（墙钟，跨重启判过期）
+        public boolean loading;
+        public String failMsg = "";
+
+        /** 有可显示的天气内容。 */
+        public boolean ok() {
+            return text != null && text.length() > 0 && temp != Integer.MIN_VALUE;
+        }
+
+        /** 还值得显示（数据没过期）。 */
+        public boolean usable() {
+            if (!ok()) return false;
+            long now = System.currentTimeMillis();
+            // 车机时钟没对时的时候（比如停在 1970），墙钟判断会永远"过期"，
+            // 这时退化成"本次开机内取到的就算数"。
+            if (now < 1600000000000L) {
+                return SystemClock.elapsedRealtime() - updatedMs < WeatherProvider.STALE_MS;
+            }
+            return fetchedAtMs > 0 && now - fetchedAtMs < WeatherProvider.STALE_MS;
+        }
+
+        public void clear() {
+            city = "";
+            text = "";
+            code = -1;
+            temp = Integer.MIN_VALUE;
+            tempMax = Integer.MIN_VALUE;
+            tempMin = Integer.MIN_VALUE;
+            windDir = "";
+            windPower = "";
+            reportTime = "";
+            updatedMs = 0;
+            fetchedAtMs = 0;
+        }
+    }
+
+    /** Connectivity strip state. */
+    public static final class Conn {
+        public boolean wifi, hotspot, bluetooth;
+        public String phoneName = "";
+        public boolean phoneConnected;
+        public int phoneBattery = -1; // BT_PHONE on car only; -1 = unknown
+    }
+
+    public final TrafficLight tl = new TrafficLight();
+    public final Tmc tmc = new Tmc();
+    public final Guide guide = new Guide();
+    public volatile Lane[] lanes = new Lane[0];
+    /** v1.9.29：车道帧到达时的引导段快照（见 {@link #laneLive(boolean)}）。 */
+    public volatile String laneCurRoad = "", laneNextRoad = "";
+
+    /**
+     * v1.9.30：高德 10001 里的车辆经纬度（CAR_LATITUDE/CAR_LONGITUDE）。
+     *
+     * <p>天气跟随城市优先用它：高德自己就在用这个位置，比系统 GPS/IP 更可靠。
+     * 只存快照，不触发 UI 刷新；由 WeatherProvider 轮询。
+     */
+    public static final class CarPos {
+        public double lat = Double.NaN, lon = Double.NaN;
+        public long updatedMs;
+        public boolean valid() {
+            return updatedMs > 0 && !Double.isNaN(lat) && !Double.isNaN(lon)
+                    && (lat != 0 || lon != 0);
+        }
+    }
+    public final CarPos carPos = new CarPos();
+    public final Music music = new Music();
+    /**
+     * v2.8.0：USB 音乐槽。独立对象，<b>绝不写 music</b>。
+     * 数据由 UsbMusicClient 的回调屯在它自己的缓存里，这里每秒同步一次。
+     */
+    public final Music usbSlot = new Music();
+    /** v2.8.0：收音机槽。数据由 RadioClient 的 IRadioStateListener 驱动。 */
+    public final Music radioSlot = new Music();
+    /**
+     * v2.8.0：<b>当前该显示的槽</b>，UI 一律读它。
+     *
+     * <p>音源是蓝牙时它就是 {@link #music} 本身（<b>同一引用，零拷贝</b>），
+     * 所以蓝牙路径的行为和改动前完全一致。切到 USB/FM 时指向对应槽。
+     * 之所以必须这样：实测音源切到 FM 后，USB 的进度回调仍每秒推 2 次，
+     * 按「谁推数据就显示谁」写会永远卡在上一首。
+     */
+    public volatile Music now = music;
+    /** v2.8.0：上一次仲裁出来的音源（SourceConst.App ordinal）。三键按它分发。 */
+    private int curSource = 4;
+    public final Car car = new Car();
+    public final Conn conn = new Conn();
+    public final Weather weather = new Weather();
+
+    // ---------------------------------------------------------------- listeners
+
+    public interface NavListener { void onNav(); }
+    public interface MusicListener { void onMusic(); }
+    public interface CarListener { void onCar(); }
+    public interface ConnListener { void onConn(); }
+
+    private final CopyOnWriteArrayList<NavListener> navLs = new CopyOnWriteArrayList<NavListener>();
+    private final CopyOnWriteArrayList<MusicListener> musicLs = new CopyOnWriteArrayList<MusicListener>();
+    private final CopyOnWriteArrayList<CarListener> carLs = new CopyOnWriteArrayList<CarListener>();
+    private final CopyOnWriteArrayList<ConnListener> connLs = new CopyOnWriteArrayList<ConnListener>();
+
+    private ANaviReceiver naviReceiver;
+    private A2dpMusicReceiver a2dpReceiver;
+    private VehicleProvider vehicleProvider;
+    private ConnectivityProvider connectivity;
+    private AirProvider airProvider;
+    private DiagnoseProvider diagnoseProvider;
+    private SettingsProvider settingsProvider;
+    private WeatherProvider weatherProvider;
+    private Prefs prefs;
+    private boolean started;
+
+    // music de-bounce (v2.4.0: dual channels used to flap the title every few
+    // seconds because BTM fields were space-truncated - see handleBtEvent)
+    private String lastLyricLine = "";
+    private String prevTitle = "";
+    private long lastTrackChangeAt;
+    private long lastBtLogAt;
+
+    // AUTONAVI KEY_TYPE histogram (dump every 60 s - settles the cruise-mode
+    // traffic-light mystery by showing exactly what Amap broadcasts)
+    private final java.util.HashMap<Integer, Integer> keyTypeCounts =
+            new java.util.HashMap<Integer, Integer>();
+    private int anaviTotal;
+
+    private DataHub(Context c) {
+        ctx = c.getApplicationContext();
+        prefs = new Prefs(ctx);
+    }
+
+    public static synchronized DataHub get(Context c) {
+        if (sInstance == null) sInstance = new DataHub(c);
+        return sInstance;
+    }
+
+    public void start() {
+        if (started) return;
+        started = true;
+        VehicleProvider.AppCtx.set(ctx);
+
+        naviReceiver = new ANaviReceiver(this);
+        a2dpReceiver = new A2dpMusicReceiver(this);
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(ANaviReceiver.ACTION);
+        filter.addAction(A2dpMusicReceiver.ACTION_METADATA);
+        filter.addAction(A2dpMusicReceiver.ACTION_PLAYSTATUS);
+        try {
+            ctx.registerReceiver(naviReceiver, filter);
+            ctx.registerReceiver(a2dpReceiver, filter);
+        } catch (Throwable ignored) {
+        }
+
+        vehicleProvider = new VehicleProvider(this, main);
+        vehicleProvider.start();
+        connectivity = new ConnectivityProvider(this, main);
+        // v3.7.0: re-arm 计划任务 alarms on every start (boot path included)
+        connectivity.start();
+        airProvider = new AirProvider(this, main);
+        airProvider.start();
+        diagnoseProvider = new DiagnoseProvider(this, main);
+        diagnoseProvider.start();
+        settingsProvider = new SettingsProvider(this, main);
+        settingsProvider.start();
+        // 天气：高德官网接口，无 key；有网才取，取不到就整段隐藏
+        weatherProvider = new WeatherProvider(this, main);
+        weatherProvider.start();
+        connectBtMusic();
+        connectExtraSources();
+        main.postDelayed(keyTypeDump, 60000);
+        /* v2.1.5：服务层看门狗（首次巡检在 30 秒后，给各 provider 自己连接的时间） */
+        main.removeCallbacks(healthTick);
+        main.postDelayed(healthTick, HEALTH_MS);
+    }
+
+    private final Runnable keyTypeDump = new Runnable() {
+        @Override
+        public void run() {
+            if (!started) return;
+            synchronized (keyTypeCounts) {
+                if (anaviTotal > 0) {
+                    StringBuilder sb = new StringBuilder();
+                    java.util.List<java.util.Map.Entry<Integer, Integer>> list =
+                            new java.util.ArrayList<java.util.Map.Entry<Integer, Integer>>(
+                                    keyTypeCounts.entrySet());
+                    java.util.Collections.sort(list,
+                            new java.util.Comparator<java.util.Map.Entry<Integer, Integer>>() {
+                                @Override
+                                public int compare(java.util.Map.Entry<Integer, Integer> a,
+                                                   java.util.Map.Entry<Integer, Integer> b) {
+                                    return b.getValue() - a.getValue();
+                                }
+                            });
+                    int shown = 0;
+                    for (java.util.Map.Entry<Integer, Integer> e : list) {
+                        if (shown++ > 0) sb.append(' ');
+                        sb.append(e.getKey()).append('x').append(e.getValue());
+                        if (shown >= 12) break;
+                    }
+                    fl().log("ANAVI", "60s KEY_TYPE 直方图 (总" + anaviTotal + "): " + sb);
+                    keyTypeCounts.clear();
+                    anaviTotal = 0;
+                }
+            }
+            main.postDelayed(this, 60000);
+        }
+    };
+
+    /** Called by ANaviReceiver for every AUTONAVI broadcast. */
+    public void countKeyType(int keyType) {
+        synchronized (keyTypeCounts) {
+            Integer c = keyTypeCounts.get(Integer.valueOf(keyType));
+            keyTypeCounts.put(Integer.valueOf(keyType),
+                    Integer.valueOf(c == null ? 1 : c.intValue() + 1));
+            anaviTotal++;
+        }
+    }
+
+    private BtMusicClient btMusic;
+
+    /* ---- v2.8.0 多音源 ---- */
+    private RadioClient radioClient;
+    private UsbMusicClient usbClient;
+    private SourceClient sourceClient;
+    /** FM 没有"是否在播"的可靠查询，用本地 toggle 记一个。 */
+    private boolean radioPlaying = true;
+    /** 音源仲裁周期。1 秒一次，和 refresh 同频。 */
+    private static final long ARB_MS = 1000;
+    /** 三个客户端的重连间隔（启动竞态兜底）。 */
+    private static final long RECONNECT_MS = 10000;
+    private long lastReconnectMs;
+
+    /* v2.1.4：BTM 连接失败后的递增重试（2/5/10/30/60s，连上即停）。
+     * 2026-10-25 实车：启动竞态导致 connect 拿到 null 后永不重试，
+     * 上一曲/下一曲/暂停全天静默无效（日志 [BTM] 0 条）。 */
+    private int btRetryIdx;
+    private static final long[] BT_RETRY_DELAYS = {2000, 5000, 10000, 30000, 60000};
+
+    private final Runnable btRetryTask = new Runnable() {
+        public void run() {
+            connectBtMusic();
+        }
+    };
+
+    /** BTM binder = second lyrics channel + real progress + connection state.
+     *  v2.1.4：connect 拿到 null（服务未发布）不再静默放弃——递增重试，每次尝试都写飞行日志。 */
+    private void connectBtMusic() {
+        if (btMusic != null) return;   // 已连上（重试任务的保护）
+        try {
+            btMusic = BtMusicClient.connect(new BtMusicClient.Listener() {
+                @Override
+                public void onEvent(String what, String detail) {
+                    handleBtEvent(what, detail);
+                }
+            });
+            if (btMusic == null) {
+                scheduleBtRetry("Binder 未就绪（服务未发布）");
+                return;
+            }
+            if (!btMusic.register()) {
+                btMusic = null;
+                scheduleBtRetry("Binder 注册失败");
+                return;
+            }
+            btRetryIdx = 0;
+            fl().log("BTM", "Binder 注册成功, connected=" + btMusic.isConnected());
+        } catch (Throwable t) {
+            btMusic = null;
+            scheduleBtRetry("Binder 连接异常: " + t);
+        }
+    }
+
+    /** v2.1.4：按 2/5/10/30/60s 递增重试，封顶 60s，连上即停。 */
+    private void scheduleBtRetry(String reason) {
+        long delay = BT_RETRY_DELAYS[Math.min(btRetryIdx, BT_RETRY_DELAYS.length - 1)];
+        btRetryIdx++;
+        fl().log("BTM", reason + " → " + (delay / 1000) + "s 后重试（第 " + btRetryIdx + " 次）");
+        /* v2.1.5：保证同一时刻只有一个待重试。看门狗也会触发 connectBtMusic，
+         * 两处各自 post 会让重试次数翻倍（2s 变 4 条链）。 */
+        main.removeCallbacks(btRetryTask);
+        main.postDelayed(btRetryTask, delay);
+    }
+
+    /* ==================================================================
+     * v2.8.0：多音源（USB / 收音机）
+     *
+     * 两条铁律，来自实测而不是设计洁癖：
+     *  1) USB 的 onTrackProgress 每秒推 2 次，只写 UsbMusicClient 的内部缓存，
+     *     绝不 notify。取数在 arbitrate() 里每秒一次。否则就是每秒 2 次全量 refresh，
+     *     384MB 车机上会把导航拖死（代码里早有"主线程被占满导致导航滞后"的记录）。
+     *  2) 音源仲裁只能靠 getCurrentSource()，不能靠"谁在推数据"。
+     *     实测音源切到 FM 后，USB 回调仍在推 —— 按推数据判定会永远卡在上一首。
+     * ================================================================== */
+
+    private void connectExtraSources() {
+        connectSource();
+        connectUsb();
+        connectRadio();
+        main.removeCallbacks(arbTick);
+        main.postDelayed(arbTick, ARB_MS);
+    }
+
+    /**
+     * 启动竞态兜底：车机上这几个服务经常比桌面晚发布，启动那一下连不上很正常。
+     * 蓝牙那边有 2/5/10/30/60 的递增重试；这里简化成每 10 秒补一次（见 arbitrate）。
+     * 失败不刷日志（否则每 10 秒一条把日志冲爆），只在连上时记一条。
+     */
+    private void connectSource() {
+        if (sourceClient != null) return;
+        try {
+            sourceClient = SourceClient.connect();
+            if (sourceClient != null) fl().log("SRC", "ISource 已连接");
+        } catch (Throwable t) {
+            sourceClient = null;
+        }
+    }
+
+    private void connectUsb() {
+        if (usbClient != null) return;
+        try {
+            UsbMusicClient c = UsbMusicClient.connect();
+            if (c != null && c.register()) {
+                usbClient = c;
+                fl().log("USB", "binder 注册成功");
+            } else {
+                usbClient = null;
+            }
+        } catch (Throwable t) {
+            usbClient = null;
+        }
+    }
+
+    private void connectRadio() {
+        if (radioClient != null) return;
+        try {
+            RadioClient c = RadioClient.connect(new RadioClient.Listener() {
+                @Override
+                public void onRadioState(RadioClient.RadioInfo i) {
+                    applyRadio(i);
+                }
+            });
+            if (c != null && c.register()) {
+                radioClient = c;
+                fl().log("RADIO", "binder 注册成功 manager=" + c.hasManager());
+            } else {
+                radioClient = null;
+            }
+        } catch (Throwable t) {
+            radioClient = null;
+        }
+    }
+
+    private final Runnable arbTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!started) return;
+            try {
+                arbitrate();
+            } catch (Throwable t) {
+                fl().log("SRC", "仲裁异常: " + t);
+            }
+            main.postDelayed(this, ARB_MS);
+        }
+    };
+
+    /**
+     * 每秒一次：把 USB 缓存同步进 usbSlot，再读当前音源决定 {@link #now} 指向谁。
+     *
+     * <p>只有「音源真的变了」才 notifyMusic。USB 数据每分钟都在变，<b>不</b> notify。
+     */
+    private void arbitrate() {
+        if (!started) return;
+
+        /* 启动竞态兜底：车机上 ISource / USB / RADIO 常比桌面晚发布，
+         * 启动那一下连不上不能就此永久降级。每 10 秒补一次，连上即停。 */
+        long nowMs = SystemClock.elapsedRealtime();
+        if (nowMs - lastReconnectMs >= RECONNECT_MS) {
+            lastReconnectMs = nowMs;
+            if (sourceClient == null) connectSource();
+            if (usbClient == null) connectUsb();
+            if (radioClient == null) connectRadio();
+        }
+
+        /* USB：从 Client 缓存搬进槽。不管当前音源是不是 USB 都保持新鲜，
+         * 这样切过去的第一秒就有正确数据。 */
+        if (usbClient != null) {
+            usbClient.tick();
+            if (usbClient.hasData()) {
+                usbSlot.source = SourceClient.SRC_USB_MUSIC;
+                usbSlot.title = usbClient.track();
+                usbSlot.artist = usbClient.artist();
+                usbSlot.album = usbClient.album();
+                usbSlot.durationMs = usbClient.durationMs();
+                usbSlot.realPosMs = usbClient.positionMs();
+                usbSlot.playing = usbClient.isPlaying();
+            } else if (usbSlot.title.length() > 0) {
+                usbSlot.title = "";
+                usbSlot.artist = "";
+                usbSlot.album = "";
+                usbSlot.durationMs = 0;
+                usbSlot.realPosMs = -1;
+                usbSlot.playing = false;
+            }
+        }
+
+        if (sourceClient == null) return;
+        int src = sourceClient.current();
+        if (src < 0) return;              // 读失败：保持原状，不要乱切
+        if (src == curSource) return;     // 没变：什么都不做（避免无谓刷新）
+
+        Music before = now;
+        curSource = src;
+        switch (src) {
+            case SourceClient.SRC_RADIO:
+                now = radioSlot;
+                if (radioClient != null) radioClient.refresh();
+                break;
+            case SourceClient.SRC_USB_MUSIC:
+                now = usbSlot;
+                break;
+            default:
+                now = music;
+                break;
+        }
+        fl().log("SRC", "音源 -> " + SourceClient.name(src)
+                + (before != now ? "（视图已切换）" : ""));
+        if (before != now) notifyMusic();
+    }
+
+    /** 收音机回调落槽。频率变化是低频事件，可以 notify。 */
+    private void applyRadio(RadioClient.RadioInfo i) {
+        radioSlot.source = SourceClient.SRC_RADIO;
+        radioSlot.band = i.band;
+        radioSlot.freq = i.freq;
+        radioSlot.stereo = i.stereo;
+        radioSlot.presetIndex = i.index;
+        radioSlot.realPosMs = -1;
+        radioSlot.durationMs = 0;
+        radioSlot.playing = radioPlaying;
+        radioSlot.title = freqText(i.band, i.freq);
+        /* Dock 用 title + "artist · album" 两行显示，这里把波段和立体声塞进去，
+         * 卡片那边不读这两个字段（它自己有专门的副标题排版）。 */
+        radioSlot.artist = RadioClient.bandName(i.band);
+        radioSlot.album = i.stereo ? "立体声" : "";
+        if (curSource == SourceClient.SRC_RADIO) notifyMusic();
+    }
+
+    /** 90.5 -> "90.5"；AM 639.0 -> "639"（AM 是整数 kHz，别显示小数点）。 */
+    public static String freqText(int band, double freq) {
+        if (freq <= 0) return "";
+        if (band == 1 || band == 2) return String.valueOf((int) freq);
+        return String.format(java.util.Locale.US, "%.1f", freq);
+    }
+
+    /** v2.8.0：当前音源（SourceConst.App ordinal）。UI 用它决定要不要显示音乐卡。 */
+    public int currentSource() {
+        return curSource;
+    }
+
+    /** 自检结果回调（异步，2.5 秒后出结论）。 */
+    public interface DiagCallback {
+        void onResult(String msg);
+    }
+
+    /**
+     * <b>验收用</b>：试调一次「下一台」，<b>2.5 秒后自动比对频率</b>，把结论写进日志。
+     *
+     * <p><b>当前没有 UI 入口</b>（v2.8.1 已把设置页那个按钮撤掉 —— 任务完成，
+     * 2026-11-09 18:22 实车 6/6 成功）。方法保留：以后 FM/USB 按键出问题，
+     * 在设置页加回一行按钮就能复测，判定逻辑不用重写。
+     *
+     * <p><b>为什么不让人眼看</b>：返回值不可信（{@code tryToSwitchSource} 就是返回 true
+     * 却纹丝不动的先例），唯一可靠的判据是「频率变没变」—— 那就让程序自己比前后值，
+     * 别让人盯着屏幕判断、更不用拍照。
+     *
+     * <p>三处都会落盘：飞行日志（{@code [DIAG]}）、logcat（{@code SRCDIAG}）、
+     * 以及 2.5 秒后的 toast。
+     */
+    public void diagRadioNext(final DiagCallback cb) {
+        StringBuilder base = new StringBuilder();
+        base.append("源=").append(SourceClient.name(curSource));
+        base.append(" radio=").append(radioClient != null ? "有" : "无");
+        base.append(" usb=").append(usbClient != null ? "有" : "无");
+        base.append(" src=").append(sourceClient != null ? "有" : "无");
+
+        if (radioClient == null) {
+            base.append(" · 收音机 binder 未连，测不了");
+            report(cb, base.toString());
+            return;
+        }
+        if (curSource != SourceClient.SRC_RADIO) {
+            base.append(" · 当前不是 FM，先用方控切到收音机再点");
+            report(cb, base.toString());
+            return;
+        }
+
+        final int band0 = radioSlot.band;
+        final double freq0 = radioSlot.freq;
+        boolean ok = radioClient.next();
+        base.append(" · next()=").append(ok);
+        base.append(" · 切前=").append(freqText(band0, freq0)).append(" ").append(RadioClient.bandName(band0));
+
+        fl().log("DIAG", "音源自检 开始: " + base);
+        Log.i("SRCDIAG", "音源自检 开始: " + base);
+
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                int band1 = radioSlot.band;
+                double freq1 = radioSlot.freq;
+                boolean changed = band1 != band0 || Math.abs(freq1 - freq0) > 0.01;
+                String tail = "切后=" + freqText(band1, freq1) + " " + RadioClient.bandName(band1)
+                        + "  →  " + (changed ? "成功，频率确实变了" : "失败，2.5 秒内频率没变");
+                fl().log("DIAG", "音源自检 结果: " + tail);
+                Log.i("SRCDIAG", "音源自检 结果: " + tail);
+                if (cb != null) cb.onResult(tail);
+            }
+        }, 2500);
+    }
+
+    /** 不用测的情况（连不上 / 音源不对）：同样要落盘，不能只在屏幕上闪一下。 */
+    private void report(DiagCallback cb, String msg) {
+        fl().log("DIAG", "音源自检: " + msg);
+        Log.i("SRCDIAG", "音源自检: " + msg);
+        if (cb != null) cb.onResult(msg);
+    }
+
+    /** v2.8.0：进度条跳转，按当前音源分发。FM 没有进度，忽略。 */
+    public void seekTo(long posMs) {
+        if (curSource == SourceClient.SRC_RADIO) return;
+        if (curSource == SourceClient.SRC_USB_MUSIC) {
+            if (usbClient != null) usbClient.seek(posMs);
+            return;
+        }
+        updateProgress(posMs, music.durationMs);
+    }
+
+    /**
+     * <b>仅供验收</b>：adb shell am start --ei fakeSource 1|2 注入假数据，
+     * 让手机（没有任何车机服务）也能看到 FM / USB 卡片的真实布局。
+     *
+     * <p>不会写进 Prefs，重启即消失。真车上有 ISource 时 arbitrate() 会覆盖它 ——
+     * 但真车上不会有人传这个参数。
+     */
+    public void debugForceSource(int src) {
+        if (src == SourceClient.SRC_RADIO) {
+            radioSlot.source = SourceClient.SRC_RADIO;
+            radioSlot.band = 3;          // FM1
+            radioSlot.freq = 90.5;
+            radioSlot.stereo = true;
+            radioSlot.presetIndex = 4;
+            radioSlot.title = "90.5";
+            radioSlot.artist = "FM1";
+            radioSlot.album = "立体声";
+            radioSlot.realPosMs = -1;
+            radioSlot.playing = true;
+            now = radioSlot;
+            curSource = SourceClient.SRC_RADIO;
+        } else if (src == SourceClient.SRC_USB_MUSIC) {
+            usbSlot.source = SourceClient.SRC_USB_MUSIC;
+            usbSlot.title = "苦行僧 (Live)";
+            usbSlot.artist = "GAI";
+            usbSlot.album = "乐人live";
+            usbSlot.durationMs = 296000;
+            usbSlot.realPosMs = 83000;
+            usbSlot.playing = true;
+            now = usbSlot;
+            curSource = SourceClient.SRC_USB_MUSIC;
+        } else if (src == 3) {
+            /* 假蓝牙：往蓝牙槽塞一组数据，用来和 FM / USB 对比三种布局。
+             * 只会被 --ei fakeSource 3 触发，且不写 Prefs。 */
+            music.source = SourceClient.SRC_BT_MUSIC;
+            music.title = "苦行僧 (Live)";
+            music.artist = "GAI";
+            music.album = "乐人live";
+            music.lyricLine = "我要穿越这片沙漠";
+            music.durationMs = 296000;
+            music.playedMs = 83000;
+            music.trackStartMs = SystemClock.elapsedRealtime();
+            music.playing = true;
+            music.realPosMs = -1;
+            now = music;
+            curSource = SourceClient.SRC_BT_MUSIC;
+        } else {
+            now = music;
+            curSource = SourceClient.SRC_BT_MUSIC;
+        }
+        notifyMusic();
+    }
+
+    /* ------------------------------------------------------------------
+     * v2.1.5：服务层看门狗
+     *
+     * 起因：6 个手写 Binder 客户端都是「连上就把代理记住、从此不再复查」。
+     * 车机服务一旦中途重启，代理就成了死对象，功能静默失效且永远不会自愈
+     * （2026-10-25 的蓝牙按键失效就是这个形态，只是那次发生在开机时）。
+     *
+     * 做法：每 30 秒探一次 ServiceManager，比对「当前 binder」与「我们连上时那个」：
+     *   · 服务没了        → 丢掉死代理，等它回来（不反复重试，免得刷日志）
+     *   · binder 变了     → 服务重启过，重连一次
+     *   · 服务在但没连上  → 补连一次，60 秒内不重复
+     * 一处代码管住 6 个客户端，不用给每个客户端单独写重试。
+     * ------------------------------------------------------------------ */
+
+    private static final long HEALTH_MS = 30000;
+    private static final long REPAIR_GAP_MS = 60000;
+
+    /** 我们连上时那个 binder 的引用，用来发现「服务重启换了对象」。 */
+    private final Map<String, IBinder> boundBinder = new HashMap<String, IBinder>();
+    /** 每个服务上次修复的时刻，避免连不上时每 30 秒刷一遍。 */
+    private final Map<String, Long> lastRepairMs = new HashMap<String, Long>();
+
+    private final Runnable healthTick = new Runnable() {
+        public void run() {
+            if (!started) return;
+            healthCheck();
+            main.postDelayed(this, HEALTH_MS);
+        }
+    };
+
+    private void healthCheck() {
+        watch(HsaeService.VEHICLE,
+                vehicleProvider != null && vehicleProvider.isBound(), vehicleRepair);
+        watch(HsaeService.AIR,
+                airProvider != null && airProvider.isBound(), airRepair);
+        watch(HsaeService.DIAGNOSE,
+                diagnoseProvider != null && diagnoseProvider.isBound(), diagnoseRepair);
+        watch(HsaeService.SETTINGS,
+                settingsProvider != null && settingsProvider.isBound(), settingsRepair);
+        watch(HsaeService.BT_MUSIC_MANAGER, btMusic != null, btRepair);
+    }
+
+    private final Runnable vehicleRepair = new Runnable() {
+        public void run() {
+            if (vehicleProvider == null) return;
+            vehicleProvider.stop();
+            vehicleProvider.start();
+        }
+    };
+    private final Runnable airRepair = new Runnable() {
+        public void run() {
+            if (airProvider == null) return;
+            airProvider.stop();
+            airProvider.start();
+        }
+    };
+    private final Runnable diagnoseRepair = new Runnable() {
+        public void run() {
+            if (diagnoseProvider == null) return;
+            diagnoseProvider.stop();
+            diagnoseProvider.start();
+        }
+    };
+    private final Runnable settingsRepair = new Runnable() {
+        public void run() {
+            if (settingsProvider == null) return;
+            settingsProvider.stop();
+            settingsProvider.start();
+        }
+    };
+    private final Runnable btRepair = new Runnable() {
+        public void run() {
+            if (btMusic != null) {
+                try {
+                    btMusic.unregister();
+                } catch (Throwable ignored) {
+                }
+            }
+            btMusic = null;
+            btRetryIdx = 0;
+            main.removeCallbacks(btRetryTask);
+            connectBtMusic();
+        }
+    };
+
+    /**
+     * 单个 binder 的巡检。见上面 healthCheck 的注释。
+     *
+     * @param bound  当前是否持有连接
+     * @param repair 重连动作（内部会先断开再连）
+     */
+    private void watch(String service, boolean bound, Runnable repair) {
+        IBinder cur = HsaeService.get(service);
+        boolean up = cur != null && HsaeService.isAlive(service);
+
+        if (!up) {
+            /* 服务不在了：把死代理丢掉，等它回来再连。
+             * 不在这里反复重试——服务没了重试也没用，只会刷日志。 */
+            if (bound) {
+                repair.run();
+                fl().log("HLT", service + " 服务消失 → 断开，等待恢复");
+            }
+            boundBinder.remove(service);
+            return;
+        }
+
+        IBinder old = boundBinder.put(service, cur);
+        boolean restarted = old != null && old != cur;
+        if (!bound || restarted) {
+            long now = SystemClock.elapsedRealtime();
+            Long last = lastRepairMs.get(service);
+            if (last != null && now - last.longValue() < REPAIR_GAP_MS) return;
+            lastRepairMs.put(service, Long.valueOf(now));
+            repair.run();
+            fl().log("HLT", service
+                    + (restarted ? " 服务重启（binder 变了）→ 重连"
+                    : bound ? " 连接丢失 → 重连" : " 服务在但未连接 → 补连"));
+        }
+    }
+
+    /**
+     * v2.1.5：设置页「系统自检」用——现场探一次，把结果填进清单再返回。
+     * 每次调用都重新探测，所以界面点开看到的永远是此刻的状态。
+     */
+    public Health.Item[] healthSnapshot() {
+        for (Health.Item it : Health.BINDERS) {
+            it.up = HsaeService.isAlive(it.service);
+            it.bound = isBound(it.service);
+        }
+        return Health.BINDERS;
+    }
+
+    /** 桌面当前是否持有某个服务的连接（看门狗与自检页共用）。 */
+    public boolean isBound(String service) {
+        if (HsaeService.VEHICLE.equals(service)) {
+            return vehicleProvider != null && vehicleProvider.isBound();
+        }
+        if (HsaeService.AIR.equals(service)) {
+            return airProvider != null && airProvider.isBound();
+        }
+        if (HsaeService.DIAGNOSE.equals(service)) {
+            return diagnoseProvider != null && diagnoseProvider.isBound();
+        }
+        if (HsaeService.SETTINGS.equals(service)) {
+            return settingsProvider != null && settingsProvider.isBound();
+        }
+        if (HsaeService.HMI.equals(service)) {
+            /* v2.5.7：方控取消后不再连 HMI binder，这一路永远算"不可用"。 */
+            return false;
+        }
+        if (HsaeService.BT_MUSIC_MANAGER.equals(service)) {
+            return btMusic != null;
+        }
+        return false;
+    }
+
+    private void handleBtEvent(String what, String detail) {
+        try {
+            if ("syncBtMusicInfo".equals(what)) {
+                // raw detail sample for verification (max once per 10 s)
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastBtLogAt > 10000) {
+                    lastBtLogAt = now;
+                    fl().log("BTM", "原文 " + (detail == null ? "null"
+                            : detail.length() > 160 ? detail.substring(0, 160) : detail));
+                }
+                if ("null".equals(detail) || detail == null) return;
+                // v2.4.0 fix: values (lyric lines / "song - artists") contain
+                // spaces - split by FIELD MARKERS, never by space.
+                String name = fieldValue(detail, "name=", " artist=");
+                String artist = fieldValue(detail, "artist=", " album=");
+                String album = fieldValue(detail, "album=", " artwork=");
+                if (artist != null && artist.length() > 0) {
+                    updateTrack(artist, null, album, 0);
+                }
+                if (name != null && name.length() > 0) {
+                    updateLyricLine(name);
+                }
+            } else if ("onPlaybackStateChanged".equals(what)) {
+                String s = fieldValue(detail, "state=", null);
+                if (s != null) {
+                    updatePlayStatus("1".equals(s.trim()));
+                }
+            } else if ("onTrackProgress".equals(what)) {
+                String pos = fieldValue(detail, "pos=", " dur=");
+                String dur = fieldValue(detail, "dur=", null);
+                if (pos != null && dur != null) {
+                    try {
+                        updateProgress(Long.parseLong(pos.trim()),
+                                Long.parseLong(dur.trim()));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Extract a field between {@code startMarker} and {@code endMarker}
+     * (or end of string). Markers include their leading space so a value
+     * containing spaces is preserved intact.
+     */
+    private static String fieldValue(String s, String startMarker, String endMarker) {
+        if (s == null) return null;
+        int i = s.indexOf(startMarker);
+        if (i < 0) return null;
+        int start = i + startMarker.length();
+        int end = endMarker != null ? s.indexOf(endMarker, start) : -1;
+        if (end < 0) end = s.length();
+        return s.substring(start, end).trim();
+    }
+
+    /** UI consumed the pending line - clear so it is not appended twice. */
+    public void consumeLyricLine() {
+        synchronized (music) {
+            music.lyricLine = "";
+        }
+    }
+
+    /** Real progress from BTM (when the protocol pushes it). */
+    public void updateProgress(long posMs, long durMs) {
+        synchronized (music) {
+            if (durMs > 0) music.durationMs = durMs;
+            music.playedMs = Math.max(0, posMs);
+            music.trackStartMs = SystemClock.elapsedRealtime();
+        }
+        notifyMusic();
+    }
+
+    /** Bluetooth-music connection for the status chip (car side). */
+    public boolean isBtMusicConnected() {
+        if (btMusic != null) {
+            try {
+                return btMusic.isConnected();
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    // ---- playback control (v2.5.0) ----
+
+    /**
+     * v2.1.5：按键失败时不再只是吞掉异常。
+     *
+     * <p>车机服务重启后，手里的 binder 代理会抛 {@code DeadObjectException}，
+     * 旧代码 catch(Throwable ignored) 把这件事咽下去，于是「按了没反应」且
+     * 日志里什么都看不到。现在一旦发现代理已死，立刻丢弃并走重试链。
+     */
+    private void btFail(Throwable t) {
+        btMusic = null;
+        btRetryIdx = 0;
+        scheduleBtRetry("指令异常: " + t);
+    }
+
+    public void musicPlay() {
+        fl().log("BTM", "指令 play, binder=" + (btMusic != null ? "已连接" : "未连接"));
+        if (btMusic == null) return;
+        try {
+            btMusic.play();
+        } catch (Throwable t) {
+            btFail(t);
+        }
+    }
+
+    public void musicPause() {
+        fl().log("BTM", "指令 pause, binder=" + (btMusic != null ? "已连接" : "未连接"));
+        if (btMusic == null) return;
+        try {
+            btMusic.pause();
+        } catch (Throwable t) {
+            btFail(t);
+        }
+    }
+
+    public void musicPrev() {
+        if (curSource == SourceClient.SRC_RADIO) {
+            fl().log("RADIO", "指令 prev, binder=" + (radioClient != null ? "已连接" : "未连接"));
+            if (radioClient != null) radioClient.prev();
+            return;
+        }
+        if (curSource == SourceClient.SRC_USB_MUSIC) {
+            fl().log("USB", "指令 prev, binder=" + (usbClient != null ? "已连接" : "未连接"));
+            if (usbClient != null) usbClient.prev();
+            return;
+        }
+        fl().log("BTM", "指令 prev, binder=" + (btMusic != null ? "已连接" : "未连接"));
+        if (btMusic == null) return;
+        try {
+            btMusic.prev();
+        } catch (Throwable t) {
+            btFail(t);
+        }
+    }
+
+    public void musicNext() {
+        if (curSource == SourceClient.SRC_RADIO) {
+            fl().log("RADIO", "指令 next, binder=" + (radioClient != null ? "已连接" : "未连接"));
+            if (radioClient != null) radioClient.next();
+            return;
+        }
+        if (curSource == SourceClient.SRC_USB_MUSIC) {
+            fl().log("USB", "指令 next, binder=" + (usbClient != null ? "已连接" : "未连接"));
+            if (usbClient != null) usbClient.next();
+            return;
+        }
+        fl().log("BTM", "指令 next, binder=" + (btMusic != null ? "已连接" : "未连接"));
+        if (btMusic == null) return;
+        try {
+            btMusic.next();
+        } catch (Throwable t) {
+            btFail(t);
+        }
+    }
+
+    public void musicPlayPause() {
+        if (curSource == SourceClient.SRC_RADIO) {
+            if (radioClient == null) return;
+            if (radioPlaying) {
+                radioClient.pause();
+                radioPlaying = false;
+            } else {
+                radioClient.play();
+                radioPlaying = true;
+            }
+            radioSlot.playing = radioPlaying;
+            fl().log("RADIO", "指令 playPause -> " + (radioPlaying ? "播放" : "暂停"));
+            return;
+        }
+        if (curSource == SourceClient.SRC_USB_MUSIC) {
+            if (usbClient == null) return;
+            boolean wasPlaying = usbClient.isPlaying();
+            if (wasPlaying) usbClient.pause(); else usbClient.play();
+            fl().log("USB", "指令 playPause -> " + (wasPlaying ? "暂停" : "播放"));
+            return;
+        }
+        boolean playing = music.playing;
+        if (playing) musicPause(); else musicPlay();
+    }
+
+    public void stop() {
+        if (!started) return;
+        started = false;
+        main.removeCallbacks(btRetryTask);
+        main.removeCallbacks(healthTick);
+        /* v2.8.0：注销多音源回调，否则服务端会一直往死掉的 stub 推 */
+        main.removeCallbacks(arbTick);
+        if (radioClient != null) {
+            try {
+                radioClient.unregister();
+            } catch (Throwable ignored) {
+            }
+            radioClient = null;
+        }
+        if (usbClient != null) {
+            try {
+                usbClient.unregister();
+            } catch (Throwable ignored) {
+            }
+            usbClient = null;
+        }
+        sourceClient = null;
+        now = music;
+        curSource = SourceClient.SRC_BT_MUSIC;
+        boundBinder.clear();
+        lastRepairMs.clear();
+        try {
+            ctx.unregisterReceiver(naviReceiver);
+            ctx.unregisterReceiver(a2dpReceiver);
+        } catch (Throwable ignored) {
+        }
+        if (vehicleProvider != null) vehicleProvider.stop();
+        if (connectivity != null) connectivity.stop();
+        if (airProvider != null) airProvider.stop();
+        if (diagnoseProvider != null) diagnoseProvider.stop();
+        if (settingsProvider != null) settingsProvider.stop();
+        if (weatherProvider != null) weatherProvider.stop();
+        main.removeCallbacks(keyTypeDump);
+        if (btMusic != null) {
+            try {
+                btMusic.unregister();
+            } catch (Throwable ignored) {
+            }
+            btMusic = null;
+        }
+    }
+
+    // ---------------------------------------------------------------- subscribe
+
+    public void addNavListener(NavListener l) { if (l != null) navLs.addIfAbsent(l); }
+    public void removeNavListener(NavListener l) { navLs.remove(l); }
+    public void addMusicListener(MusicListener l) { if (l != null) musicLs.addIfAbsent(l); }
+    public void removeMusicListener(MusicListener l) { musicLs.remove(l); }
+    public void addCarListener(CarListener l) { if (l != null) carLs.addIfAbsent(l); }
+    public void removeCarListener(CarListener l) { carLs.remove(l); }
+    public void addConnListener(ConnListener l) { if (l != null) connLs.addIfAbsent(l); }
+    public void removeConnListener(ConnListener l) { connLs.remove(l); }
+
+    // v3.6.0: background mute. The Amap broadcast receivers are registered on
+    // the application context, so the launcher keeps parsing + dispatching
+    // navigation data to the MAIN thread even while another app is on screen.
+    // 20260918 real-car log: returning to the launcher while navigating took
+    // 11 s (onResume queued behind a pile of main-thread dispatch work).
+    // When muted the DATA layers keep updating but the main-thread UI tasks
+    // are skipped; the host unmutes + calls notifyAllUi() on resume.
+    private volatile boolean uiMuted;
+
+    public void setUiMuted(boolean m) {
+        uiMuted = m;
+    }
+
+    /** Unmute + one full UI refresh pass (call from onResume). */
+    public void notifyAllUi() {
+        uiMuted = false;
+        notifyNav();
+        notifyMusic();
+        notifyCar();
+        notifyConn();
+    }
+
+    void notifyNav() { if (uiMuted) return; main.post(new Runnable() { public void run() { if (uiMuted) return; for (NavListener l : navLs) try { l.onNav(); } catch (Throwable ignored) { } } }); }
+    void notifyMusic() { if (uiMuted) return; main.post(new Runnable() { public void run() { if (uiMuted) return; for (MusicListener l : musicLs) try { l.onMusic(); } catch (Throwable ignored) { } } }); }
+    void notifyCar() { if (uiMuted) return; main.post(new Runnable() { public void run() { if (uiMuted) return; for (CarListener l : carLs) try { l.onCar(); } catch (Throwable ignored) { } } }); }
+    public void notifyCarPublic() { notifyCar(); }
+    public void notifyConn() { if (uiMuted) return; main.post(new Runnable() { public void run() { if (uiMuted) return; for (ConnListener l : connLs) try { l.onConn(); } catch (Throwable ignored) { } } }); }
+
+    // ---------------------------------------------------------------- writers (called by receivers/providers)
+
+    // v2.5.0: commit immediately (low latency), but swallow a flip-back to the
+    // previous state within 1.2 s - those are the Amap glitch frames that made
+    // the banner blink green->red->red on approach.
+    private int tlPrevStatus = -99;
+    private long tlChangedAt;
+
+    public void updateTrafficLight(int status, int redLeft, int greenLast, int dir, int waitRound) {
+        boolean changed;
+        synchronized (tl) {
+            long now = SystemClock.elapsedRealtime();
+            // v3.4.2 real-car logs (log-20260916): status=-1 frames are the
+            // explicit "light over" signal (they arrive right before the next
+            // light or right after a green ends). The old v3.3.3 keep-alive
+            // swallowed them, leaving a dead lamp counting down for up to 20 s.
+            // v3.4.3: no more redLeft>100 frame dropping - real 100~200 s red
+            // lights exist. Whether a far light should show is decided by the
+            // guide distance in HomeActivity.updateTrafficLamp instead.
+            if (status < 0) status = -99;
+            changed = status != tl.status;
+            if (changed) {
+                if (status == tlPrevStatus && tlPrevStatus != -99 && tl.status != -99
+                        && now - tlChangedAt < 1200) {
+                    // v2.5.0 glitch flip-back: only the status was noise, so
+                    // keep the settled state - but v3.3.3 still applies the
+                    // countdown from this frame instead of dropping it whole
+                    changed = false;
+                    status = tl.status;
+                } else {
+                    tlPrevStatus = tl.status;
+                    tl.status = status;
+                    tlChangedAt = now;
+                    // v3.5.7: stamp the "light over" moment for the UI cooldown
+                    if (status == -99) tl.clearedAt = now;
+                }
+            }
+            tl.redLeft = redLeft;
+            tl.greenLast = greenLast;
+            tl.dir = dir;
+            tl.waitRound = waitRound;
+            tl.updatedMs = now;
+            if (changed) {
+                fl().log("TL", "灯态变化 status=" + tl.status
+                        + (tl.status == 1 ? "(红)" : tl.status == 4 ? "(绿)" : "(无)")
+                        + " red=" + redLeft + " greenLast=" + greenLast
+                        + " dir=" + dir + " waitRound=" + waitRound);
+                fullTlAt = now;
+            } else if (due(fullTlAt, 1000)) {
+                fullTlAt = now;
+                // v3.5.4: the heartbeat line now carries waitRound too - the
+                // status-flip line always had it, the per-second one did not,
+                // which made round-change logs patchy.
+                fl().log("TL", "灯态 status=" + tl.status
+                        + (tl.status == 1 ? "(红)" : tl.status == 4 ? "(绿)" : "(无)")
+                        + " red=" + redLeft + " greenLast=" + greenLast
+                        + " dir=" + dir + " waitRound=" + waitRound);
+            }
+        }
+        /* v1.9.29：只有灯态真正变化才通知；倒计时由 1 秒 tick 刷新可见页。 */
+        if (changed) notifyNav();
+    }
+
+    /** Force-clear the traffic light (called when the guide road changes). */
+    public void clearTrafficLight() {
+        synchronized (tl) {
+            tl.status = -99;
+            tl.redLeft = 0;
+            tl.greenLast = 0;
+            tl.dir = 0;
+            tl.updatedMs = 0;
+            tl.clearedAt = SystemClock.elapsedRealtime();
+            tlPrevStatus = -99;
+        }
+    }
+
+    // ---- v3.3.3: 13011 TMC (route-ahead traffic) --------------------------
+
+    private int lastTmcHash = Integer.MIN_VALUE;
+    private long lastTmcLogAt;
+
+    /**
+     * v3.3.3: traffic segments ahead. Previously this key type was not handled
+     * at all, even though it arrives 25~60 times a minute while navigating.
+     * Logged on change plus a 60 s heartbeat, so a real-car run shows whether
+     * the field names parsed.
+     */
+    public void updateTmc(boolean enabled, int finishDis, int residualDis,
+                          int totalDis, TmcSeg[] segs) {
+        boolean changed, log;
+        StringBuilder sb = new StringBuilder();
+        /* v2.1.0：只保留“剩余路段”。13011 的段里包含已经走过的部分（实车
+         * 17:24 第一段 s10 9840m/73%，其实已走过），原样画出来路况条会变成
+         * 73% 灰 + 27% 绿。这里按 totalDis - residualDis 把已走过部分裁掉，
+         * 再按剩余距离重算百分比。 */
+        TmcSeg[] remain = trimTmc(segs, totalDis, residualDis);
+        synchronized (tmc) {
+            tmc.enabled = enabled;
+            tmc.finishDis = finishDis;
+            tmc.residualDis = residualDis;
+            tmc.totalDis = totalDis;
+            tmc.segs = remain == null ? new TmcSeg[0] : remain;
+            tmc.updatedMs = SystemClock.elapsedRealtime();
+            int h = enabled ? 1 : 0;
+            for (TmcSeg s : tmc.segs) {
+                h = h * 31 + s.status * 7 + s.distance + s.number + s.percent * 13;
+            }
+            changed = h != lastTmcHash;
+            log = changed || tmc.updatedMs - lastTmcLogAt > 60000;
+            if (log) {
+                lastTmcHash = h;
+                lastTmcLogAt = tmc.updatedMs;
+                for (TmcSeg s : tmc.segs) {
+                    sb.append("[#").append(s.number).append(' ')
+                            .append(s.distance).append("m ")
+                            .append(s.percent).append("% s").append(s.status).append(']');
+                }
+            }
+        }
+        if (log) {
+            fl().log("TMC", "路况 enabled=" + enabled + " 剩余=" + residualDis
+                    + "m 总=" + totalDis + "m 段=" + tmc.segs.length
+                    + " " + sb);
+        }
+        /* v1.9.29：路况没变化就不触发 UI 刷新（导航中 13011 ~48 条/分钟）。 */
+        if (changed) notifyNav();
+    }
+
+    /**
+     * 把 13011 的整段路况裁成“从当前位置到终点”的剩余段。
+     *
+     * <p>实车（2026-10-20 17:24:28）：
+     * {@code 剩余=3699m 总=13550m [#1 9840m 73% s10][#2 3677m 27% s1][#3 22m 0% s0]}。
+     * 第一段 s10 是已经走过的 9840m；原样画出来就是 73% 灰。裁掉后只剩
+     * 3677m 绿 + 22m 灰，百分比按 3699m 重算。
+     */
+    private static TmcSeg[] trimTmc(TmcSeg[] segs, int totalDis, int residualDis) {
+        if (segs == null || segs.length == 0) return segs;
+        if (totalDis <= 0 || residualDis < 0 || residualDis >= totalDis) return segs;
+        int passed = totalDis - residualDis;
+        java.util.ArrayList<TmcSeg> out = new java.util.ArrayList<TmcSeg>();
+        int cumulative = 0;
+        for (TmcSeg s : segs) {
+            int d = Math.max(0, s.distance);
+            int start = cumulative;
+            int end = cumulative + d;
+            cumulative = end;
+            if (end <= passed) continue;           // 整段都走过了
+            int kept = end - Math.max(start, passed);
+            if (kept <= 0) continue;
+            TmcSeg copy = new TmcSeg();
+            copy.number = s.number;
+            copy.status = s.status;
+            copy.distance = kept;
+            copy.percent = Math.max(1, Math.round(kept * 100f / residualDis));
+            out.add(copy);
+        }
+        if (out.isEmpty()) return new TmcSeg[0];
+        int sum = 0;
+        for (TmcSeg s : out) sum += s.percent;
+        if (sum > 0 && sum != 100) {
+            TmcSeg last = out.get(out.size() - 1);
+            last.percent = Math.max(1, last.percent + (100 - sum));
+        }
+        return out.toArray(new TmcSeg[0]);
+    }
+
+    public void updateGuide(String curRoad, String nextRoad, String nextNextRoad,
+                            int icon, int newIcon, int nextNextIcon,
+                            int segDis, int segTime, int routeDis, int routeTime,
+                            int limited, int camDist, int camType, int camSpeed,
+                            int curSpeed, int direction,
+                            int routeAllDis, int routeAllTime, int roundaboutNum) {
+        boolean roadChanged = false;
+        int prevSeg = -1;
+        synchronized (guide) {
+            boolean iconChanged = icon != guide.icon || !n(nextRoad).equals(guide.nextRoad);
+            roadChanged = curRoad != null && curRoad.length() > 0
+                    && !n(curRoad).equals(guide.curRoad) && guide.curRoad.length() > 0;
+            /* v1.9.29：必须在赋值前取旧值，否则下面的“距离跳增”判据永远不成立。 */
+            prevSeg = guide.segRemainDis;
+            guide.curRoad = n(curRoad);
+            guide.nextRoad = n(nextRoad);
+            guide.nextNextRoad = n(nextNextRoad);
+            guide.icon = icon;
+            guide.newIcon = newIcon;
+            guide.nextNextIcon = nextNextIcon;
+            guide.segRemainDis = segDis;
+            guide.segRemainTime = segTime;
+            guide.routeRemainDis = routeDis;
+            guide.routeRemainTime = routeTime;
+            guide.limitedSpeed = limited;
+            guide.cameraDist = camDist;
+            guide.cameraType = camType;
+            guide.cameraSpeed = camSpeed;
+            guide.curSpeed = curSpeed;
+            guide.direction = direction;
+            guide.routeAllDis = routeAllDis;
+            guide.routeAllTime = routeAllTime;
+            guide.roundaboutNum = roundaboutNum;
+            guide.updatedMs = SystemClock.elapsedRealtime();
+            boolean full = due(fullGuideAt, 1000);
+            if (full) fullGuideAt = SystemClock.elapsedRealtime();
+            if (iconChanged || full) {
+                fl().log("NAV", "引导" + (full ? "" : "变化") + " ICON=" + icon
+                        + " NEW_ICON=" + newIcon + " 当前=" + n(curRoad)
+                        + " 下一=" + n(nextRoad) + " 下下=" + n(nextNextRoad)
+                        + " 距离=" + segDis + "m 时长=" + segTime + "s"
+                        + " 剩余=" + routeDis + "m 限速=" + limited
+                        + " 车速=" + curSpeed + " 航向=" + direction
+                        + " 电子眼=" + camDist + "/" + camType
+                        + " 全程=" + routeAllDis + "/" + routeAllTime
+                        + " 环岛出口=" + roundaboutNum);
+            }
+        }
+        // passing into a new road invalidates the old intersection's light
+        if (roadChanged) {
+            clearTrafficLight();
+            fl().log("NAV", "进入新路段 " + n(curRoad) + " → 清除上一路口红绿灯");
+        }
+        // v3.4.2: crossing straight through lights on the SAME road never
+        // changes the road name, so the old light used to linger. When the
+        // segment distance jumps up sharply (Amap resets it at the crossing)
+        // the previous light is behind us - clear it. Clearing on a false
+        // positive is harmless: the next valid frame lights it up again.
+        if (segDis > prevSeg + 50 && prevSeg >= 0) {
+            clearTrafficLight();
+            fl().log("NAV", "引导距离跳增 " + prevSeg + "m → " + segDis
+                    + "m（已过路口）→ 清除红绿灯");
+        }
+        notifyNav();
+    }
+
+    // v2.6.0: cruise road name (60021) - Amap pushes it while cruising only;
+    // 10001 CUR_ROAD_NAME also carries it but only as a secondary source here.
+    /** v1.9.30：高德 10001 车辆位置（GCJ-02，和 regeo 同一坐标系）。 */
+    public void updateCarPosition(double lat, double lon) {
+        if (Double.isNaN(lat) || Double.isNaN(lon)) return;
+        if (lat == 0 && lon == 0) return;
+        if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return;
+        synchronized (carPos) {
+            carPos.lat = lat;
+            carPos.lon = lon;
+            carPos.updatedMs = SystemClock.elapsedRealtime();
+        }
+    }
+
+    public void updateCruiseRoad(String name) {        boolean changed;
+        synchronized (guide) {
+            String n = n(name);
+            changed = !n.equals(guide.cruiseRoad);
+            guide.cruiseRoad = n;
+            guide.cruiseRoadAt = SystemClock.elapsedRealtime();
+            if (changed) fl().log("NAV", "巡航路名 → " + n);
+        }
+        /* v1.9.29：路名没变就不触发 UI 刷新（60021 巡航时 ~47 条/分钟）。 */
+        if (changed) notifyNav();
+    }
+
+    // v2.6.0: Amap state machine (10019 EXTRA_STATE, 40 = cruising / 15 = navigating).
+    // Transient codes (13/14 TTS etc.) are stored as-is; UI only keys on 40.
+    public void updateAmapState(int state) {
+        synchronized (guide) {
+            if (state == guide.amapState
+                    && SystemClock.elapsedRealtime() - guide.amapStateAt < 1000) {
+                return;
+            }
+            guide.amapState = state;
+            guide.amapStateAt = SystemClock.elapsedRealtime();
+            fl().log("NAV", "高德状态 EXTRA_STATE=" + state
+                    + (state == 40 ? "(巡航)" : state == 15 ? "(导航中)" : ""));
+        }
+        /* v1.9.29：10019 的 amapState 目前没有任何 UI 使用，原来每条都 notifyNav
+         * （导航中 10019 ~100 条/分钟），是纯浪费。只存状态，不触发刷新。 */
+    }
+
+    /**
+     * 用户主动结束导航（极简卡右侧 X）。
+     *
+     * <p>高德收到 10010 后不一定补发 10019 退出帧（模拟导航实测没有），
+     * 而 10001 的最后一条帧还能"新鲜"30 秒——不清的话，X 按下去画面要愣半分钟。
+     * 这里立刻把引导字段清空；如果高德其实没退成功，它每秒都在推 10001，
+     * 下一帧会自动把状态恢复（误清无害）。
+     */
+    public void clearNavigation() {
+        synchronized (guide) {
+            guide.icon = -1;
+            guide.newIcon = -1;
+            guide.nextNextIcon = -1;
+            guide.segRemainDis = -1;
+            guide.segRemainTime = -1;
+            guide.routeRemainDis = -1;
+            guide.routeRemainTime = -1;
+            guide.routeAllDis = -1;
+            guide.routeAllTime = -1;
+            guide.roundaboutNum = 0;
+            guide.amapState = -1;
+            guide.updatedMs = 0;      // fresh() 立即为假
+        }
+        clearTrafficLight();
+        /* 退出导航时车道也一起清掉，避免把上一段路的车道带到巡航里。 */
+        lanes = new Lane[0];
+        laneCurRoad = "";
+        laneNextRoad = "";
+        notifyNav();
+    }
+
+    public void updateLanes(Lane[] newLanes) {
+        int oldN = lanes != null ? lanes.length : 0;
+        boolean changed = newLanes == null || lanes == null
+                || newLanes.length != oldN || lanes.length == 0;
+        if (!changed && newLanes.length > 0 && lanes.length > 0) {
+            for (int i = 0; i < newLanes.length; i++) {
+                if (newLanes[i].type != lanes[i].type
+                        || newLanes[i].backIcon != lanes[i].backIcon
+                        || newLanes[i].advised != lanes[i].advised) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        /* v1.9.29：记录这一帧车道对应的引导段，供 laneLive() 判断是否还属于同一段。
+         * 13012 在导航中只有 2~3 帧/分钟，固定 120 秒会把长直路上的车道行误隐藏。 */
+        boolean segmentChanged;
+        synchronized (guide) {
+            String newCur = guide.curRoad, newNext = guide.nextRoad;
+            segmentChanged = !n(newCur).equals(laneCurRoad)
+                    || !n(newNext).equals(laneNextRoad);
+            laneCurRoad = newCur;
+            laneNextRoad = newNext;
+        }
+        lanes = newLanes;
+        if (changed) {
+            StringBuilder sb = new StringBuilder();
+            if (newLanes != null) {
+                for (int i = 0; i < newLanes.length; i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append('#').append(newLanes[i].number)
+                            .append(":t").append(newLanes[i].type)
+                            .append(":b").append(newLanes[i].backIcon)
+                            .append(newLanes[i].advised ? "*" : "");
+                }
+            }
+            fl().log("LANE", "车道变化 [" + sb + "] (t=类型 b=背景图标 *=推荐)");
+        }
+        /* 车道内容没变但引导段变了，也要通知：否则换段后新帧到齐、车道行仍要等 1s tick。 */
+        if (changed || segmentChanged) notifyNav();
+    }
+
+    /**
+     * v1.9.29：车道行是否还该显示。
+     *
+     * <p>导航中车道帧很稀疏（实车 2~3 帧/分钟），原来固定 120 秒新鲜度会让
+     * 长直路上的车道行整行消失。现在改成“跟随当前引导段”：
+     * <ul>
+     *   <li>导航中：只要当前 nextRoad 与车道帧记录的 nextRoad 一致，最多保留 5 分钟；</li>
+     *   <li>nextRoad 变了（转过弯/换路）或退出导航 → 立即不显示；</li>
+     *   <li>无目的地巡航：没有引导段，最多保留 120 秒（上一段导航的尾巴）。</li>
+     * </ul>
+     * 数据本身仍然只来自高德 13012，不伪造。
+     */
+    public boolean laneLive(boolean navigating) {
+        Lane[] l = lanes;
+        if (l == null || l.length == 0) return false;
+        long age = SystemClock.elapsedRealtime() - l[0].updatedMs;
+        if (navigating) {
+            if (age > 300000) return false;
+            String next = guide.nextRoad;
+            if (laneNextRoad != null && laneNextRoad.length() > 0
+                    && next != null && next.length() > 0
+                    && !laneNextRoad.equals(next)) {
+                return false;
+            }
+            return true;
+        }
+        return age < 120000;
+    }
+
+    /* ------------------------------------------------------------------
+     * v2.1.6：三主页统一的显示门控
+     *
+     * 三个主页各写一套「什么时候显示」的判据，结果就是同一时刻一个界面显示、
+     * 另一个不显示（最典型：退出导航后信息页还挂着 2 分钟旧车道）。
+     * 判据收到这里，页面只管画。
+     * ------------------------------------------------------------------ */
+
+    public static final int NAV_IDLE = 0, NAV_ROUTE = 1, NAV_CRUISE = 2;
+
+    /** 导航 / 巡航 / 空闲——三主页共用的状态判定（原先在 NavCard、MinimNavCard 各写一份）。 */
+    public int navState() {
+        Guide g = guide;
+        if (g.fresh() && (g.icon > 0 || g.routeRemainDis > 0)) return NAV_ROUTE;
+        if (g.cruiseRoadFresh() && g.cruiseRoad != null && g.cruiseRoad.length() > 0) {
+            return NAV_CRUISE;
+        }
+        return NAV_IDLE;
+    }
+
+    public boolean navigating() {
+        return navState() == NAV_ROUTE;
+    }
+
+    public boolean cruising() {
+        return navState() == NAV_CRUISE;
+    }
+
+    /** 导航中或巡航中——车道条/电子眼有没有位置放。 */
+    public boolean driving() {
+        return navState() != NAV_IDLE;
+    }
+
+    /** 车道条：行驶中，且车道帧属于当前引导段。 */
+    public boolean laneVisible() {
+        return driving() && laneLive(navigating());
+    }
+
+    /**
+     * 红绿灯：只判新鲜 / 倒计时还有 / 灯灭后的极短冷却。
+     *
+     * <p>不额外加「行驶中」门控——60073 只有 10 秒有效期，导航一停它自己就消失了，
+     * 多加一层反而造成「卡片页还亮着、极简页已经没了」。
+     *
+     * <p><b>v2.1.7：冷却 8 秒 → 1 秒。</b>2026-10-27 用四份实车日志（10-16/19/20/25）
+     * 统计了 66 次真实过路口：「灯灭」中位只持续 1.0 秒，下一盏灯在
+     * <b>中位 2.5 秒</b>后到达（P90 4.3 秒），其中 97% 落在 8 秒内。
+     * 也就是说原来的 8 秒冷却把几乎每一个「下一个路口」都吞掉了，
+     * 用户实际要等 9~10 秒才看见灯，表现就是「快到路口才出现」。
+     *
+     * <p>1 秒只压掉灯灭瞬间那种亚秒级翻回（日志里 16.7% 在 1 秒内，最长只多等 1 秒），
+     * 同状态的翻回另由 {@link #updateTrafficLight} 的 1.2 秒抑制兜着。
+     *
+     * <p>v2.1.8 曾把这里改成 rawLeftNow()（让灯撑到倒计时真归零），实车反馈不好——
+     * 倒计时末段会变成「--」，已撤回，保持 v2.1.7 的行为。
+     */
+    public boolean tlVisible() {
+        TrafficLight t = tl;
+        long now = SystemClock.elapsedRealtime();
+        boolean cooling = t.clearedAt > 0 && now - t.clearedAt < TL_COOLDOWN_MS;
+        return t.fresh() && t.leftNow() > 0 && !cooling
+                && (t.status == 1 || t.status == 4);
+    }
+
+    /** v2.1.7：灯灭后的冷却，只够压掉亚秒级翻回。见 {@link #tlVisible()} 的统计。 */
+    private static final long TL_COOLDOWN_MS = 1000;
+
+    /** 电子眼：行驶中且相机帧新鲜。 */
+    public boolean cameraVisible() {
+        return driving() && guide.cameraFresh();
+    }
+
+    public void updateLyricLine(String line) {
+        synchronized (music) {
+            if (line == null || line.length() == 0) return;
+            // v2.4.0: dedup independent of UI consumption - the same line
+            // arrives on two channels and used to be appended twice
+            if (line.equals(lastLyricLine)) return;
+            lastLyricLine = line;
+            music.lyricLine = line;
+            if (music.playing) {
+                music.playedMs += SystemClock.elapsedRealtime() - music.trackStartMs;
+                music.trackStartMs = SystemClock.elapsedRealtime();
+            }
+        }
+        notifyMusic();
+    }
+
+    public void updateTrack(String title, String artist, String album, long durationMs) {
+        synchronized (music) {
+            boolean newTrack = false;
+            if (title != null && title.length() > 0 && !title.equals(music.title)) {
+                long now = SystemClock.elapsedRealtime();
+                // v2.4.0 de-bounce: the two channels occasionally disagree for
+                // one frame; a title that flips back within 3 s is the same track
+                boolean bounceBack = title.equals(prevTitle)
+                        && now - lastTrackChangeAt < 3000;
+                if (!bounceBack) {
+                    prevTitle = music.title;
+                    lastTrackChangeAt = now;
+                    newTrack = true;
+                } else {
+                    newTrack = false;
+                }
+                music.title = title;
+            }
+            if (artist != null) music.artist = artist;
+            if (album != null) music.album = album;
+            if (durationMs > 0) music.durationMs = durationMs;
+            if (title != null && title.length() > 0) music.lastMetaAt = SystemClock.elapsedRealtime();
+            if (newTrack) {
+                music.playedMs = 0;
+                music.trackStartMs = SystemClock.elapsedRealtime();
+                music.lyricLine = "";
+                lastLyricLine = "";
+                fl().log("MUSIC", "切歌 → " + title
+                        + (durationMs > 0 ? " 时长" + (durationMs / 1000) + "s" : ""));
+            }
+        }
+        notifyMusic();
+    }
+
+    public void updatePlayStatus(boolean playing) {
+        synchronized (music) {
+            if (playing == music.playing) return;
+            music.playing = playing;
+            if (playing) {
+                music.trackStartMs = SystemClock.elapsedRealtime();
+            } else {
+                music.playedMs += SystemClock.elapsedRealtime() - music.trackStartMs;
+            }
+        }
+        notifyMusic();
+    }
+
+    void updateCar(long fieldsMask) {
+        notifyCar();
+    }
+
+    public VehicleProvider vehicle() {
+        return vehicleProvider;
+    }
+
+    public ConnectivityProvider connectivity() {
+        return connectivity;
+    }
+
+    public AirProvider air() {
+        return airProvider;
+    }
+
+    public DiagnoseProvider diagnose() {
+        return diagnoseProvider;
+    }
+
+    public WeatherProvider weather() {
+        return weatherProvider;
+    }
+
+    public Prefs prefs() {
+        return prefs;
+    }
+
+    public interface AirListener { void onAir(); }
+
+    private final CopyOnWriteArrayList<AirListener> airLs = new CopyOnWriteArrayList<AirListener>();
+
+    public void addAirListener(AirListener l) { if (l != null) airLs.addIfAbsent(l); }
+    public void removeAirListener(AirListener l) { airLs.remove(l); }
+
+    public void notifyAirPublic() {
+        main.post(new Runnable() { public void run() { for (AirListener l : airLs) try { l.onAir(); } catch (Throwable ignored) { } } });
+    }
+
+    // ---------------------------------------------------------------- weather
+
+    public interface WeatherListener { void onWeather(); }
+
+    private final CopyOnWriteArrayList<WeatherListener> weatherLs =
+            new CopyOnWriteArrayList<WeatherListener>();
+
+    public void addWeatherListener(WeatherListener l) { if (l != null) weatherLs.addIfAbsent(l); }
+    public void removeWeatherListener(WeatherListener l) { weatherLs.remove(l); }
+
+    /** 天气快照变了（取到新数据 / 失败 / 开始加载）。 */
+    public void notifyWeatherPublic() {
+        main.post(new Runnable() {
+            public void run() {
+                for (WeatherListener l : weatherLs) try { l.onWeather(); } catch (Throwable ignored) { }
+            }
+        });
+    }
+
+    io.github.ybshayu.ns.diag.FlightLog fl() {
+        return io.github.ybshayu.ns.diag.FlightLog.get(ctx);
+    }
+
+    /** v3.2.1: public log access for pages (wallpaper picker etc.). */
+    public void logPublic(String tag, String msg) {
+        fl().log(tag, msg);
+    }
+
+    // ---- v3.3.2: lights drive day/night ----------------------------------
+
+    private boolean lightNightKnown;
+    private boolean lightNight;
+    /* v2.1.0：灯光→昼夜改为**立即生效**。
+     * 原来的 2.4 秒去抖是为了压掉 2026-10-16 那次 lights=1 只持续 2 秒的抖动，
+     * 但用户 2026-10-20 明确要求“切换灯光后桌面立即跟随”，去抖会让人感觉慢半拍。
+     * 抖动问题改由 UI 侧“手动覆盖让位”处理（见 HomeActivity.onThemeChanged）。 */
+
+    /**
+     * Called whenever a light channel reports a change.
+     *
+     * The car derives its own day/night index from the ILL light byte (MCU 65H
+     * -> onDayNightAutoStateResponse), so "headlights on" has to mean night
+     * here too. Previously nothing connected the two, which is why turning the
+     * headlights on did nothing to the UI.
+     *
+     * Only drives the theme when the light value actually changes, so a manual
+     * day/night toggle is not fought over by a constant light reading.
+     */
+    public void onLightChanged() {
+        DataHub.Car c = car;
+        int rawLights;
+        boolean have, night, beam, rear, fog;
+        synchronized (c) {
+            rawLights = c.lights;
+            beam = c.beamLight;
+            rear = c.rearLight;
+            fog = c.frontFog;
+            boolean haveDiag = rawLights >= 0;
+            have = haveDiag || c.illKnown;
+            night = haveDiag ? (rawLights != 0) : (beam || rear || fog);
+        }
+        if (!have) return;
+        // v1.7.7：场景助手「夜间自动」关掉时，灯光不再驱动主题（只按时段切）。
+        // 放在这里而不是 UI 层：这是唯一一处灯光→主题的驱动点。
+        if (!prefs.getScenario(ScenarioEngine.SCN_NIGHT)) return;
+        if (lightNightKnown && lightNight == night) return;
+        lightNightKnown = true;
+        lightNight = night;
+        fl().log("DN", "灯光联动 → " + (night ? "夜间" : "白天")
+                + "（立即生效，诊断lights=" + rawLights + " 大灯=" + beam
+                + " 后灯=" + rear + " 前雾=" + fog + "）");
+        io.github.ybshayu.ns.ThemeState.setNight(lightNight);
+    }
+
+    /** v3.3.2: lights are authoritative once the car actually delivers them. */
+    public boolean lightThemeActive() {
+        return lightNightKnown;
+    }
+
+    // ---- v2.5.0 full-rate capture (1 Hz per channel, reusable forever) ----
+    private long fullGuideAt, fullTlAt, fullLaneAt;
+
+    private boolean due(long last, long minMs) {
+        return SystemClock.elapsedRealtime() - last >= minMs;
+    }
+
+    private static String n(String s) {
+        return s == null ? "" : s;
+    }
+}

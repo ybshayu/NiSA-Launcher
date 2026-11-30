@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 参考桌面 theme_minim_item_nav_bottom_bg_drak：导航卡底部信息条（夜间 8% 白胶囊） -->
+<shape
+  xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#14ffffff" />
+    <corners android:radius="100.0dip" />
+</shape>

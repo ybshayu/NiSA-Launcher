@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.ybshayu.ns"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+
+    <uses-sdk android:minSdkVersion="16" android:targetSdkVersion="19" />
+
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- v2.1.0：开机/回家后被高德抢前台时把桌面任务拉回来 -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- v1.9.14：极简页指南针（车头航向）。targetSdk 19 → 安装时授权。 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- 天气（高德官网接口，无 key）：没有网络时天气整段隐藏，不影响其它功能 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:name=".LauncherApp"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:largeHeap="true"
+        android:theme="@style/AppTheme"
+        android:configChanges="orientation|screenSize|keyboardHidden">
+
+        <!-- HOME 桌面。同时带 LAUNCHER 分类，所以应用列表里也能看到图标；
+             只有用户在 HOME 选择器或系统设置里主动选它，才会接管桌面。 -->
+        <activity
+            android:name=".HomeActivity"
+            android:launchMode="singleTask"
+            android:stateNotNeeded="true"
+            android:screenOrientation="landscape"
+            android:windowSoftInputMode="adjustPan"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 昼夜广播（本车实测不发送，SettingsProvider 的 binder 轮询才是真源，
+             这里保留作为其它固件的兼容入口）。 -->
+        <receiver
+            android:name=".DayNightReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.hsae.auto.ACTION_DAY_NIGHT_MODE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".AccStateReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.hsae.auto.ACTION_ACC_STATE" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".data.KeepAliveService"
+            android:exported="false" />
+
+    </application>
+
+</manifest>

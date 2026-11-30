@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 参考桌面 theme_minim_item_nav_bottom_bg：导航卡底部信息条（白天纯白胶囊） -->
+<shape
+  xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#ffe2e8f0" />
+    <corners android:radius="100.0dip" />
+</shape>

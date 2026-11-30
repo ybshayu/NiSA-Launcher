@@ -1,0 +1,481 @@
+package io.github.ybshayu.ns.ui.minim;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+
+import io.github.ybshayu.ns.data.AppRepo;
+import io.github.ybshayu.ns.data.DataHub;
+import io.github.ybshayu.ns.data.Prefs;
+import io.github.ybshayu.ns.ui.Ui;
+
+/**
+ * 极简模式主页（对齐参考桌面 mode 2 的三卡横排，见对齐报告 §2）。
+ *
+ * 结构：[卡0][白竖条][卡1][白竖条][卡2]，weight 1:1:1，
+ * 最多一张展开成 2（50/25/25）。
+ * 外观走 {@link MinimSkin}（昼夜两套"天光+远山"面板，对齐原型 v2 的 .card）。
+ *
+ * 交互：
+ * <ul>
+ *   <li><b>轻点卡片</b>：展开/收起该卡（唯一的"改大小"入口）。</li>
+ *   <li><b>长按卡片</b>：拾起（卡变半透明）——接着横拖 = 与最近的卡互换槽位。</li>
+ *   <li>天气应用卡内的应用翻页区**不抢手势**（{@link MinimAppCard#handlesHorizontal}）。</li>
+ * </ul>
+ *
+ * <p>v1.9.13：按用户要求把卡片之间的**白色竖条加回来**（和 v1.9.8 之前一样的外观），
+ * 但它只作间隔，**不参与手势、不能拖宽**；同时删掉长按弹出的
+ * 「收起此卡 / 换入：…」菜单（用户明确不要那类提示）。
+ * 改宽度仍然只有"轻点放大"一条路。
+ *
+ * <p>为什么换位要"长按拾起"再拖：Activity 的翻页手势阈值是 10% 屏宽，
+ * 不先拾起的话一次横滑会被翻页先吃掉，变成"既翻页又换卡"（2026-10-16 测试机实测）。
+ * 拾起期间 {@link #isPickingUp()} 为真，Activity 那边靠它让路。
+ *
+ * 昼夜切换后颜色需要重刷：MinimSkin 的色值在构造期读取，
+ * 所以主题变化时由 HomeScreen 调 {@link #rebuild()} 重建三张卡。
+ */
+public class MinimHome extends FrameLayout {
+
+    public static final int NAV = 0, MUSIC = 1, WAPP = 2;
+
+    /* 卡间白竖条：30px 间隔带 + 6×80px 胶囊（设计空间 1280×720，数值同 v1.9.7 之前）。 */
+    private static final int GRIP_W = 30;
+    private static final int PILL_W = 6;
+    private static final int PILL_H = 80;
+
+    public interface Listener {
+        void onOpenNav();
+        void onGoHome();
+        void onGoCompany();
+        void onOpenApp(AppRepo.Entry e);
+        void onMusicToggle();
+        void onMusicPrev();
+        void onMusicNext();
+        void onWeatherRefresh();
+        /** 极简导航卡的 X：结束高德导航。 */
+        void onExitNav();
+        /** 极简页左上角 NiSA：切昼夜。 */
+        void onBrandClick();
+    }
+
+    private final AppRepo repo;
+    private final Prefs prefs;
+    private final LinearLayout row;
+
+    private MinimNavCard navCard;
+    private MinimMusicCard musicCard;
+    private MinimAppCard appCard;
+    private final View[] cardViews = new View[3];
+
+    /** slots[i] = 第 i 槽的卡型。 */
+    private final int[] slots = new int[3];
+    /** -1 = 全收起，0..2 = 展开槽。 */
+    private int expanded = -1;
+
+    private Listener listener;
+
+    /* 手势状态：只有"拾起换位"一条拖动路径（改宽度已改为纯点击） */
+    private static final int IDLE = 0, SWAP = 2;
+    private int mode = IDLE;
+    private float downX, downY;
+    private int downCard = -1;
+    private int swapTo = -1;
+    /** 长按拾起（拾起后横拖才换位）。 */
+    private boolean pickedUp;
+
+    public MinimHome(Context c, AppRepo repo, Prefs prefs) {
+        super(c);
+        this.prefs = prefs;
+        this.repo = repo;
+
+        loadSlots();
+
+        row = Ui.row(c);
+        /* v1.9.29：去掉 LayoutTransition.CHANGING。
+         * 换卡/展开时它会在 300ms 内动画子 View 的 bounds，而 RoundedCard 按当前
+         * 卡片宽度裁切，过渡期间就会出现内容被切一半、文字贴边。
+         * 结构变化一律即时完成，既正确又省主线程。 */
+        addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        buildCards(c);
+    }
+
+    /* ---------- 卡片装配 ---------- */
+
+    private void buildCards(Context c) {
+        navCard = new MinimNavCard(c);
+        musicCard = new MinimMusicCard(c);
+        appCard = new MinimAppCard(c, repo, prefs);
+        cardViews[NAV] = navCard;
+        cardViews[MUSIC] = musicCard;
+        cardViews[WAPP] = appCard;
+
+        navCard.setListener(new MinimNavCard.Listener() {
+            public void onOpenNav() {
+                if (listener != null) listener.onOpenNav();
+            }
+
+            public void onGoHome() {
+                if (listener != null) listener.onGoHome();
+            }
+
+            public void onGoCompany() {
+                if (listener != null) listener.onGoCompany();
+            }
+
+            public void onExitNav() {
+                if (listener != null) listener.onExitNav();
+            }
+
+            public void onBrandClick() {
+                if (listener != null) listener.onBrandClick();
+            }
+        });
+        musicCard.setListener(new MinimMusicCard.Listener() {
+            public void onToggle() {
+                if (listener != null) listener.onMusicToggle();
+            }
+
+            public void onPrev() {
+                if (listener != null) listener.onMusicPrev();
+            }
+
+            public void onNext() {
+                if (listener != null) listener.onMusicNext();
+            }
+        });
+        appCard.setListener(new MinimAppCard.Listener() {
+            public void onApp(AppRepo.Entry e) {
+                if (listener != null) listener.onOpenApp(e);
+            }
+
+            public void onWeatherRefresh() {
+                if (listener != null) listener.onWeatherRefresh();
+            }
+        });
+        bindCardTap(navCard);
+        bindCardTap(musicCard);
+        bindCardTap(appCard);
+
+        buildRow();
+    }
+
+    /** 昼夜切换后重建（MinimSkin 色值在构造期读取）。 */
+    public void rebuild() {
+        /* v1.9.29：旧应用卡还注册在 AppRepo 上，重建前必须摘掉，否则每次
+         * 昼夜切换都会多留一个监听器，应用列表变化时越积越多的卡一起 rebuild。 */
+        if (appCard != null) repo.removeListener(appCard);
+        row.removeAllViews();
+        buildCards(getContext());
+    }
+
+    /** 页面重新可见时调用：极简页在 INVISIBLE 期间不会重建应用网格。 */
+    public void onShown() {
+        if (appCard != null) appCard.onShown();
+    }
+
+    /* ---------- 持久化 ---------- */
+
+    private void loadSlots() {
+        String s = prefs.getMinimSlots();
+        int[] def = {NAV, MUSIC, WAPP};   // 默认：导航｜音乐｜天气应用（对齐原型 v2.5 拍板）
+        if (s == null || s.length() == 0) {
+            slots[0] = def[0];
+            slots[1] = def[1];
+            slots[2] = def[2];
+        } else {
+            String[] parts = s.split(",");
+            for (int i = 0; i < 3; i++) {
+                slots[i] = i < parts.length ? parseInt(parts[i], def[i]) : def[i];
+            }
+        }
+        expanded = prefs.getMinimExpand();
+        if (expanded < -1 || expanded > 2) expanded = -1;
+    }
+
+    private static int parseInt(String s, int def) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Exception e) {
+            return def;
+        }
+    }
+
+    private void saveSlots() {
+        prefs.setMinimSlots(slots[0] + "," + slots[1] + "," + slots[2]);
+        prefs.setMinimExpand(expanded);
+    }
+
+    /* ---------- 布局 ---------- */
+
+    private void buildRow() {
+        row.removeAllViews();
+        int[] vis = visibleSlots();
+        for (int k = 0; k < vis.length; k++) {
+            int i = vis[k];
+            View v = cardViews[slots[i]];
+            v.setVisibility(VISIBLE);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    LayoutParams.MATCH_PARENT, expanded == i ? 2f : 1f);
+            row.addView(v, lp);
+            if (k < vis.length - 1) {
+                row.addView(makeGrip(getContext()),
+                        new LinearLayout.LayoutParams(GRIP_W, LayoutParams.MATCH_PARENT));
+            }
+        }
+        /* 被"吃掉位置"的相邻卡直接隐藏 */
+        for (int i = 0; i < 3; i++) {
+            boolean shown = false;
+            for (int k : vis) if (k == i) { shown = true; break; }
+            if (!shown) cardViews[slots[i]].setVisibility(GONE);
+        }
+        applyCardExpandedStates();
+        /* v1.9.29：换槽/展开后应用卡可能被重新挂到 row 上，补一次网格检查。 */
+        if (appCard != null && appCard.getVisibility() == VISIBLE) appCard.onShown();
+    }
+
+    /**
+     * v1.9.22：展开时不是 2:1:1，而是**吃掉相邻卡的位置并把相邻卡隐藏**：
+     * <ul>
+     *   <li>展开槽 0（最左）：占 0+1，隐藏 1，显示 [0][2]</li>
+     *   <li>展开槽 1（中间）：占 1+2，隐藏 2，显示 [0][1]</li>
+     *   <li>展开槽 2（最右）：占 1+2，隐藏 1，显示 [0][2]</li>
+     * </ul>
+     * 全收起时显示三张。
+     */
+    private int[] visibleSlots() {
+        if (expanded == 0) return new int[]{0, 2};
+        if (expanded == 1) return new int[]{0, 1};
+        if (expanded == 2) return new int[]{0, 2};
+        return new int[]{0, 1, 2};
+    }
+
+    private void applyCardExpandedStates() {
+        for (int i = 0; i < 3; i++) {
+            View v = cardViews[slots[i]];
+            boolean exp = expanded == i;
+            if (v == navCard) navCard.setExpanded(exp);
+            else if (v == musicCard) musicCard.setExpanded(exp);
+            else if (v == appCard) appCard.setExpanded(exp);
+        }
+    }
+
+    /** 卡间白竖条：只作间隔，不接收触摸、不参与拖宽。 */
+    private View makeGrip(Context c) {
+        FrameLayout band = new FrameLayout(c);
+        /* 视图比胶囊大 20px，给日间投影留出不被裁掉的余量 */
+        band.addView(new GripPill(c),
+                Ui.flpm(PILL_W + 20, PILL_H + 20, Gravity.CENTER, 0, 0, 0, 0));
+        return band;
+    }
+
+    /**
+     * 白胶囊。昼间卡片本身接近纯白，纯白胶囊会"消失"，所以按原型
+     * {@code --pillSh} 加一层柔和投影；夜间卡片是深色，投影反而脏，去掉。
+     */
+    private static final class GripPill extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+
+        GripPill(Context c) {
+            super(c);
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+        }
+
+        @Override
+        protected void onDraw(Canvas cv) {
+            float pad = 10f;
+            float w = getWidth() - pad * 2, h = getHeight() - pad * 2, r = w / 2f;
+            p.setColor(MinimSkin.pill());
+            if (MinimSkin.night()) {
+                p.clearShadowLayer();
+            } else {
+                /* 原型 --pillSh: 0 0 8px rgba(43,52,66,.25) */
+                p.setShadowLayer(8f, 0, 0, 0x402B3442);
+            }
+            rect.set(pad, pad, pad + w, pad + h);
+            cv.drawRoundRect(rect, r, r, p);
+        }
+    }
+
+    /** 轻点=展开/收起；长按=拾起（拖=换位）。按卡实例绑定，槽位实时查。 */
+    private void bindCardTap(final View card) {
+        card.setClickable(true);
+        card.setLongClickable(true);
+        card.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                if (pickedUp) return;   // 拾起后的抬手不当作点击
+                int i = indexOf(card);
+                if (i >= 0) setExpanded(expanded == i ? -1 : i);
+            }
+        });
+        card.setOnLongClickListener(new OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                int i = indexOf(card);
+                if (i < 0) return true;
+                pickedUp = true;
+                downCard = i;
+                card.setAlpha(0.8f);
+                return true;
+            }
+        });
+    }
+
+    /** 是否处于"长按拾起"状态（HomeActivity 的翻页手势靠它让路）。 */
+    public boolean isPickingUp() {
+        return pickedUp;
+    }
+
+    private int indexOf(View card) {
+        for (int i = 0; i < 3; i++) if (cardViews[slots[i]] == card) return i;
+        return -1;
+    }
+
+    /* ---------- 展开状态 ---------- */
+
+    private void setExpanded(int idx) {
+        expanded = idx;
+        saveSlots();
+        buildRow();
+    }
+
+    /* ---------- 手势：只剩"长按拾起后拖卡互换"（白竖条不参与手势） ---------- */
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = ev.getX();
+                downY = ev.getY();
+                resetPickup();
+                downCard = cardAt(ev.getX(), ev.getY());
+                return false;      // 不抢 DOWN：轻点/长按交给卡片自己
+            case MotionEvent.ACTION_MOVE:
+                float dx = ev.getX() - downX, dy = ev.getY() - downY;
+                /* 换位只在"长按拾起"之后触发（否则会和 Activity 的翻页手势打架） */
+                if (pickedUp && downCard >= 0
+                        && Math.abs(dx) > 24 && Math.abs(dx) > Math.abs(dy) * 1.2f) {
+                    startSwap();
+                    return true;
+                }
+                return false;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                resetPickup();     // 长按后没拖就抬手：把半透明恢复
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_MOVE:
+                if (mode == SWAP) swapMove(ev.getX());
+                return mode != IDLE;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (mode == SWAP) swapEnd();
+                resetPickup();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private int cardAt(float x, float y) {
+        for (int i = 0; i < 3; i++) {
+            View v = cardViews[slots[i]];
+            if (v == null || v.getVisibility() != VISIBLE) continue;
+            if (x >= v.getLeft() && x <= v.getRight() && y >= v.getTop() && y <= v.getBottom()) {
+                if (v == appCard && appCard.handlesHorizontal((int) (x - v.getLeft()), (int) (y - v.getTop()))) {
+                    return -1;   // 翻页区交还给卡片自己
+                }
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void startSwap() {
+        mode = SWAP;
+        View v = cardViews[slots[downCard]];
+        v.setAlpha(0.55f);
+        swapTo = downCard;
+    }
+
+    /** 清掉"长按拾起"的半透明状态（抬手/取消/新手势按下都走这里）。 */
+    private void resetPickup() {
+        pickedUp = false;
+        mode = IDLE;
+        downCard = -1;
+        swapTo = -1;
+        for (int i = 0; i < 3; i++) if (cardViews[i] != null) cardViews[i].setAlpha(1f);
+    }
+
+    private void swapMove(float x) {
+        int best = downCard;
+        float bd = Float.MAX_VALUE;
+        for (int i = 0; i < 3; i++) {
+            View v = cardViews[slots[i]];
+            if (v == null || v.getVisibility() != VISIBLE) continue;
+            float cx = (v.getLeft() + v.getRight()) / 2f;
+            float d = Math.abs(x - cx);
+            if (d < bd) {
+                bd = d;
+                best = i;
+            }
+        }
+        swapTo = best;
+    }
+
+    private void swapEnd() {
+        View v = cardViews[slots[downCard]];
+        v.setAlpha(1f);
+        if (swapTo >= 0 && swapTo != downCard) {
+            int a = slots[downCard];
+            slots[downCard] = slots[swapTo];
+            slots[swapTo] = a;
+            if (expanded == downCard) expanded = swapTo;
+            else if (expanded == swapTo) expanded = downCard;
+            saveSlots();
+            buildRow();
+        }
+        swapTo = -1;
+    }
+
+    /* ---------- 数据分发 ---------- */
+
+    public void setListener(Listener l) {
+        listener = l;
+    }
+
+    public void updateNav(DataHub hub) {
+        navCard.update(hub);
+    }
+
+    public void updateMusic(DataHub hub) {
+        musicCard.update(hub);
+    }
+
+    public void updateWeather(DataHub hub) {
+        appCard.update(hub);
+    }
+
+    public void updateClock(String hhmm, String dateOnly, String week) {
+        appCard.setDate(dateOnly + " " + week);
+        appCard.setClock(hhmm);
+    }
+
+    public void refreshApps() {
+        appCard.refresh();
+    }
+}

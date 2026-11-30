@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 参考桌面 theme_minim_item_nav_top_bg：导航卡顶部玻璃卡（白天 80% 白） -->
+<shape
+  xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#ccd8dfe6" />
+    <corners android:radius="18.0dip" />
+</shape>

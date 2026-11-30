@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 参考桌面 theme_minim_item_nav_top_bg_drak：导航卡顶部玻璃卡（夜间 8% 白） -->
+<shape
+  xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#14ffffff" />
+    <corners android:radius="18.0dip" />
+</shape>
