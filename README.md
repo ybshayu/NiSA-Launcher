@@ -45,7 +45,7 @@ build.cmd
 │                        与演示数据注入器(tools/demo_broadcast.py,adb 发高德标准协议广播)
 ├── build.cmd / build.ps1 / release.ps1   一键构建与发布
 ├── CHANGELOG.md         更新记录
-├── LICENSE              Apache-2.0
+├── LICENSE              GPL-3.0
 └── NOTICE               声明文件
 ```
 
@@ -64,4 +64,4 @@ build.cmd
 
 ## 许可证
 
-[Apache-2.0](LICENSE)
+[GPL-3.0](LICENSE)
