@@ -43,6 +43,14 @@ public class WallpaperView extends View {
     private int preset = DAY_SUNSET;
     private Bitmap custom;
     /**
+     * v1.0.3：动态壁纸（MP4）模式。为 true 时本层**只画顶栏补黑**、不画背景，
+     * 让下面的 {@link VideoWallpaperView} 透出来。
+     *
+     * <p>为什么不让视频层再叠一个 scrim 层：这样能沿用现有的 topScrim 计算与绘制，
+     * 少一个全宽合成图层（这台 i.MX6 上多一层要多合成一次，见类注释）。
+     */
+    private boolean scrimOnly;
+    /**
      * v2.7.4：顶栏补黑强度（0~1）。壁纸顶部太亮时由 {@code HomeActivity} 算出来，
      * 保证顶栏那一条的合成亮度 ≤ 118，白字因此永远过 4.5:1。
      */
@@ -91,6 +99,17 @@ public class WallpaperView extends View {
         return custom != null;
     }
 
+    /** v1.0.3：动态壁纸模式下只保留顶栏补黑，背景交给视频层。 */
+    public void setScrimOnly(boolean on) {
+        if (scrimOnly == on) return;
+        scrimOnly = on;
+        invalidate();
+    }
+
+    public boolean isScrimOnly() {
+        return scrimOnly;
+    }
+
     /**
      * v2.7.4：顶栏那条（设计坐标 y 0~96）压一层黑渐变。
      *
@@ -116,7 +135,7 @@ public class WallpaperView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        drawBg(canvas);
+        if (!scrimOnly) drawBg(canvas);
         int w = getWidth(), h = getHeight();
         if (topScrim > 0.015f && w > 0 && h > 0) {
             /* 顶部 96 设计 px 内保持满强度（顶栏 0~60 + 呼吸位），之后渐隐到 0。

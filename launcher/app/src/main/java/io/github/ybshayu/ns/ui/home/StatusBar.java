@@ -209,10 +209,10 @@ public class StatusBar extends FrameLayout {
         togglesPill = Ui.row(c);
         togglesPill.setGravity(Gravity.CENTER_VERTICAL);
         togglesPill.setBackground(Ui.glass(999f, 0x1AFFFFFF, 0x3DFFFFFF));
-        togglesPill.setPadding(16, 6, 16, 6);
+        togglesPill.setPadding(16, 4, 16, 4);
         for (int i = 0; i < toggles.length; i++) {
             toggles[i] = new Toggle(c, i);
-            togglesPill.addView(toggles[i], Ui.lpm(WRAP, WRAP, 0, i == 0 ? 0 : 16, 0, 0, 0));
+            togglesPill.addView(toggles[i], Ui.lpm(WRAP, WRAP, 0, i == 0 ? 0 : 20, 0, 0, 0));
         }
         right.addView(togglesPill, Ui.lpm(WRAP, WRAP, 0, 0, 0, 0, 0));
 
@@ -298,13 +298,17 @@ public class StatusBar extends FrameLayout {
             this.idx = idx;
             setOrientation(HORIZONTAL);
             setGravity(Gravity.CENTER_VERTICAL);
+            /* 触控热区：设计空间 40 高 = 实屏 1600×900 下 50px。
+             * 原来每项只有图标/文字的 17 设计高（实屏约 21px），手指点很难命中。 */
+            setMinimumHeight(40);
+            setPadding(6, 0, 6, 0);
 
-            icon = Ui.icon(c, TOGGLE_ICONS[idx], 14, Palette.TX);
-            addView(icon, Ui.lpm(14, 14, 0, 0, 0, 6, 0));
-            label = Ui.text(c, TOGGLE_NAMES[idx], 13, Palette.TX, true);
-            addView(label, Ui.lpm(WRAP, WRAP, 0, 0, 0, 6, 0));
+            icon = Ui.icon(c, TOGGLE_ICONS[idx], 17, Palette.TX);
+            addView(icon, Ui.lpm(17, 17, 0, 0, 0, 7, 0));
+            label = Ui.text(c, TOGGLE_NAMES[idx], 14, Palette.TX, true);
+            addView(label, Ui.lpm(WRAP, WRAP, 0, 0, 0, 7, 0));
             dot = new View(c);
-            addView(dot, Ui.lpm(5, 5, 0, 0, 0, 0, 0));
+            addView(dot, Ui.lpm(6, 6, 0, 0, 0, 0, 0));
 
             setOnClickListener(new OnClickListener() {
                 public void onClick(View v) {

@@ -72,6 +72,13 @@ public class WallpaperPage extends Page {
     private final TextView daySlotName, nightSlotName;
     private final Handler main = new Handler(Looper.getMainLooper());
 
+    /* v1.0.3：动态壁纸（MP4）面板 + 视频选择浮层 */
+    private LinearLayout videoLib;
+    private TextView videoState, videoOffBtn;
+    private FrameLayout videoPicker;
+    private LinearLayout videoPickerList;
+    private TextView videoPickerPath;
+
     private Listener listener;
     private Prefs prefs;
 
@@ -158,6 +165,61 @@ public class WallpaperPage extends Page {
         nc.addView(nightThumbs, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
         slots.addView(np, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 14, 0, 0));
 
+        /* ---- 动态壁纸（MP4，v1.0.3） ---- */
+        FrameLayout vp = panel(c);
+        LinearLayout vc = Ui.col(c);
+        vp.addView(vc, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        LinearLayout vHead = Ui.row(c);
+        vHead.setGravity(Gravity.CENTER_VERTICAL);
+        vHead.addView(panelTitle(c, "动态壁纸（MP4）"));
+        vHead.addView(Ui.spacer(c));
+        videoState = Ui.text(c, "", 11, Palette.TX, false);
+        videoState.setAlpha(0.5f);
+        vHead.addView(videoState, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, 10, 0));
+        vc.addView(vHead, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        LinearLayout vOps = Ui.row(c);
+        vOps.setGravity(Gravity.CENTER_VERTICAL);
+        TextView pickVideo = Ui.text(c, "选择 MP4 视频", 13, Palette.TX, true);
+        pickVideo.setBackground(Ui.glass(11f, 0x1AFFFFFF, 0x33FFFFFF));
+        pickVideo.setPadding(15, 8, 15, 8);
+        pickVideo.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                showVideoPicker();
+            }
+        });
+        vOps.addView(pickVideo);
+        videoOffBtn = Ui.text(c, "停用", 13, Palette.TX, false);
+        videoOffBtn.setBackground(Ui.glass(11f, 0x14FFFFFF, 0x26FFFFFF));
+        videoOffBtn.setPadding(15, 8, 15, 8);
+        videoOffBtn.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                prefs.setVideoWallpaperOn(false);
+                rebuild();
+                if (listener != null) {
+                    listener.onWallpaperChanged();
+                    listener.toast("动态壁纸已停用，回到静态壁纸");
+                }
+            }
+        });
+        vOps.addView(videoOffBtn, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 10, 0, 0, 0));
+        vc.addView(vOps, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
+
+        /* 已导入的视频：点一下就切过去（不用再插一次 U 盘） */
+        videoLib = Ui.row(c);
+        vc.addView(videoLib, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
+
+        TextView vHint = Ui.text(c, "只收 H.264（AVC）编码的 MP4，1080p 以内、单个 ≤150MB；"
+                + "导入后复制到车机存储，拔 U 盘不影响。声音不播放。"
+                + "点视频卡即切换；长按视频卡可删除。", 11, Palette.TX, false);
+        vHint.setAlpha(0.45f);
+        vHint.setLineSpacing(0, 1.5f);
+        vc.addView(vHint, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 8, 0, 0));
+
+        slots.addView(vp, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 14, 0, 0));
+
         /* ---- 我的图片 ---- */
         FrameLayout ip = panel(c);
         LinearLayout ic = Ui.col(c);
@@ -241,6 +303,7 @@ public class WallpaperPage extends Page {
     public void dismissOverlays() {
         dismissDeleteOverlay();
         if (picker != null) picker.setVisibility(GONE);
+        if (videoPicker != null) videoPicker.setVisibility(GONE);
     }
 
     public void bind(Prefs p) {
@@ -304,6 +367,370 @@ public class WallpaperPage extends Page {
         fillPresets(dayThumbs, WallpaperView.DAY_PRESETS, false);
         fillPresets(nightThumbs, WallpaperView.NIGHT_PRESETS, true);
         fillMine();
+        refreshVideoPanel();
+    }
+
+    /* ================= 动态壁纸（MP4，v1.0.3） ================= */
+
+    private void refreshVideoPanel() {
+        if (videoState == null || videoLib == null) return;
+        String path = prefs.getVideoWallpaper();
+        boolean on = prefs.isVideoWallpaperOn() && path != null && path.length() > 0
+                && new File(path).isFile();
+        if (on) {
+            videoState.setText("使用中 · " + new File(path).getName());
+        } else if (path != null && path.length() > 0 && new File(path).isFile()) {
+            videoState.setText("已关闭 · " + new File(path).getName());
+        } else {
+            videoState.setText("未启用");
+        }
+        videoOffBtn.setVisibility(on ? View.VISIBLE : View.GONE);
+
+        /* 已导入视频列表：点一下直接切过去 */
+        videoLib.removeAllViews();
+        java.util.List<File> vids = WallpaperStore.listVideos(getContext());
+        if (vids.isEmpty()) return;
+        Context c = getContext();
+        for (int i = 0; i < vids.size() && i < 6; i++) {
+            final File f = vids.get(i);
+            boolean cur = on && f.getAbsolutePath().equals(path);
+            FrameLayout box = Ui.frame(c);
+            box.setBackground(Ui.glass(12f, cur ? 0x3D4DA3FF : 0x14FFFFFF,
+                    cur ? Palette.ACC : 0x1FFFFFFF));
+            LinearLayout col = Ui.col(c);
+            col.setGravity(Gravity.CENTER);
+            box.addView(col, new FrameLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+            col.addView(Ui.icon(c, IconPaths.PLAY, 22, Palette.TX),
+                    Ui.lpm(22, 22, 0, 0, 8, 0, 0));
+            TextView nm = Ui.text(c, f.getName(), 10, Palette.TX, false);
+            nm.setSingleLine(true);
+            nm.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            nm.setGravity(Gravity.CENTER);
+            nm.setAlpha(cur ? 1f : 0.7f);
+            col.addView(nm, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 4, 6, 4, 4));
+            box.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    prefs.setVideoWallpaper(f.getAbsolutePath());
+                    prefs.setVideoWallpaperOn(true);
+                    rebuild();
+                    if (listener != null) {
+                        listener.onWallpaperChanged();
+                        listener.toast("动态壁纸已切换为 " + f.getName());
+                    }
+                }
+            });
+            /* 点=切换已经占用了手势，删除走长按（v1.0.3，用户要求）。 */
+            box.setOnLongClickListener(new View.OnLongClickListener() {
+                public boolean onLongClick(View v) {
+                    confirmDeleteVideo(f);
+                    return true;
+                }
+            });
+            videoLib.addView(box, Ui.lpm(196, LayoutParams.WRAP_CONTENT, 0f, i == 0 ? 0 : 10, 0, 0, 0));
+        }
+    }
+
+    /* ---------- 视频选择浮层（只列 MP4，点一行 = 校验 → 导入 → 启用） ---------- */
+
+    private void showVideoPicker() {
+        Context c = getContext();
+        if (videoPicker != null) {
+            videoPicker.setVisibility(VISIBLE);
+            startVideoScan();
+            return;
+        }
+        videoPicker = Ui.frame(c);
+        videoPicker.setBackgroundColor(0xF2080B12);
+        videoPicker.setPadding(28, 80, 28, 28 + DOCK_SPACE);
+
+        LinearLayout col = Ui.col(c);
+        videoPicker.addView(col, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        LinearLayout head = Ui.row(c);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView close = Ui.text(c, "关闭", 14, Palette.TX, false);
+        close.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x28FFFFFF));
+        close.setPadding(14, 8, 14, 8);
+        close.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                videoPicker.setVisibility(GONE);
+            }
+        });
+        head.addView(close);
+        videoPickerPath = Ui.text(c, "", 15, Palette.TX, true);
+        videoPickerPath.setSingleLine(true);
+        videoPickerPath.setEllipsize(android.text.TextUtils.TruncateAt.START);
+        head.addView(videoPickerPath, Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, 16, 0, 0, 0));
+        col.addView(head, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        LinearLayout quick = Ui.row(c);
+        String[][] dirs = {{"U 盘", udiskRoot()}, {"下载", "/sdcard/Download"},
+                {"相册", "/sdcard/Pictures"}, {"视频", "/sdcard/Movies"}, {"根目录", "/sdcard"}};
+        for (String[] s : dirs) {
+            if (s[1] == null || !new File(s[1]).isDirectory()) continue;
+            final String dir = s[1];
+            TextView t = Ui.text(c, s[0], 12, Palette.TX, false);
+            t.setBackground(Ui.glass(999f, 0x14FFFFFF, 0x1AFFFFFF));
+            t.setPadding(14, 7, 14, 7);
+            t.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    openVideoDir(new File(dir));
+                }
+            });
+            quick.addView(t, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, 10, 0));
+        }
+        col.addView(quick, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 12, 0, 0));
+
+        ScrollView sv = new ScrollView(c);
+        sv.setVerticalScrollBarEnabled(false);
+        videoPickerList = Ui.col(c);
+        videoPickerList.setPadding(0, 0, 0, 26);
+        sv.addView(videoPickerList, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        col.addView(sv, Ui.lpm(LayoutParams.MATCH_PARENT, 0, 1f, 0, 0, 0, 0));
+
+        addView(videoPicker, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        startVideoScan();
+    }
+
+    private static boolean isVideoFile(File f) {
+        return f != null && f.isFile() && f.getName().toLowerCase().endsWith(".mp4");
+    }
+
+    /** 体积文案：1MB 以下给 KB，否则一位小数。直接整除会让 0.8MB 显示成「0MB」。 */
+    private static String sizeText(long bytes) {
+        if (bytes < 1024L * 1024L) return Math.max(1, bytes / 1024) + "KB";
+        return String.format(java.util.Locale.US, "%.1fMB", bytes / 1048576f);
+    }
+
+    /** 逐层浏览某个目录里的 MP4（和图片选择器的操作习惯保持一致）。 */
+    private void openVideoDir(final File dir) {
+        if (dir == null || !dir.isDirectory() || videoPickerList == null) return;
+        scanToken++;   // 作废还在跑的自动扫描
+        videoPickerPath.setText(dir.getAbsolutePath());
+        videoPickerList.removeAllViews();
+        final Context c = getContext();
+
+        final File parent = dir.getParentFile();
+        if (parent != null && parent.canRead()) {
+            LinearLayout up = Ui.row(c);
+            up.setGravity(Gravity.CENTER_VERTICAL);
+            up.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x14FFFFFF));
+            up.setPadding(16, 12, 16, 12);
+            up.addView(Ui.icon(c, IconPaths.UP, 18, Palette.TX), Ui.lpm(18, 18, 0, 0, 0, 10, 0));
+            up.addView(Ui.text(c, "返回上级", 14, Palette.TX, false));
+            up.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    openVideoDir(parent);
+                }
+            });
+            videoPickerList.addView(up, Ui.lpm(LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT, 0, 0, 0, 8, 0));
+        }
+
+        File[] fs = dir.listFiles();
+        if (fs == null) {
+            videoPickerList.addView(Ui.text(c, "无法读取该目录", 13, Palette.TX, false),
+                    Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 18, 0, 0));
+            return;
+        }
+        List<File> subDirs = new ArrayList<File>();
+        List<File> vids = new ArrayList<File>();
+        for (File f : fs) {
+            if (f.getName().startsWith(".")) continue;
+            if (f.isDirectory()) subDirs.add(f);
+            else if (isVideoFile(f)) vids.add(f);
+        }
+        Comparator<File> byName = new Comparator<File>() {
+            public int compare(File a, File b) {
+                return a.getName().compareToIgnoreCase(b.getName());
+            }
+        };
+        Collections.sort(subDirs, byName);
+        Collections.sort(vids, byName);
+
+        for (final File d : subDirs) {
+            LinearLayout row = Ui.row(c);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x14FFFFFF));
+            row.setPadding(16, 12, 16, 12);
+            row.addView(Ui.icon(c, IconPaths.FOLDER, 18, Palette.TX), Ui.lpm(18, 18, 0, 0, 0, 10, 0));
+            row.addView(Ui.text(c, d.getName(), 14, Palette.TX, false));
+            row.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    openVideoDir(d);
+                }
+            });
+            videoPickerList.addView(row, Ui.lpm(LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT, 0, 0, 0, 6, 0));
+        }
+        for (final File f : vids) {
+            videoPickerList.addView(videoRow(c, f), Ui.lpm(LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT, 0, 0, 0, 6, 0));
+        }
+        if (subDirs.isEmpty() && vids.isEmpty()) {
+            videoPickerList.addView(Ui.text(c, "此目录没有 MP4，可用「返回上级」换目录",
+                    13, Palette.TX, false),
+                    Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 18, 0, 0));
+        }
+    }
+
+    private View videoRow(Context c, final File f) {
+        LinearLayout row = Ui.row(c);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(12, 8, 12, 8);
+        row.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x14FFFFFF));
+
+        FrameLayout thumb = Ui.frame(c);
+        thumb.setBackground(Ui.glass(10f, 0x33000000, 0x1FFFFFFF));
+        thumb.addView(Ui.icon(c, IconPaths.PLAY, 20, Palette.TX),
+                Ui.flGravity(20, 20, Gravity.CENTER));
+        row.addView(thumb, Ui.lp(96, 54));
+
+        TextView name = Ui.text(c, f.getName(), 13, Palette.TX, false);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        row.addView(name, Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, 14, 0, 0, 0));
+
+        TextView size = Ui.text(c, sizeText(f.length()), 11, Palette.TX, false);
+        size.setAlpha(0.5f);
+        row.addView(size, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, 12, 0));
+
+        TextView mark = Ui.text(c, "点选", 13, Palette.TX, false);
+        mark.setAlpha(0.6f);
+        row.addView(mark);
+
+        row.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                applyVideo(f.getAbsolutePath());
+            }
+        });
+        return row;
+    }
+
+    /** 默认扫描：U 盘 + 车机常见目录，深度 2，最多 60 个（视频文件大，不做全盘递归）。 */
+    private void startVideoScan() {
+        final int token = ++scanToken;
+        if (videoPickerList == null) return;
+        videoPickerList.removeAllViews();
+        videoPickerPath.setText("自动扫描：U 盘 + 车机");
+        Context c = getContext();
+        TextView loading = Ui.text(c, "正在扫描视频…", 13, Palette.TX, false);
+        loading.setAlpha(0.7f);
+        videoPickerList.addView(loading, Ui.lpm(LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 18, 0, 0));
+
+        new Thread(new Runnable() {
+            public void run() {
+                final List<File> found = scanVideos();
+                main.post(new Runnable() {
+                    public void run() {
+                        if (token != scanToken || videoPickerList == null) return;
+                        Context cc = getContext();
+                        videoPickerList.removeAllViews();
+                        if (found.isEmpty()) {
+                            TextView t = Ui.text(cc, "没找到 MP4。插上 U 盘后点上面的「U 盘」，"
+                                    + "或把视频放到车机的「下载 / 相册 / 视频」里。", 13, Palette.TX, false);
+                            t.setAlpha(0.6f);
+                            t.setLineSpacing(0, 1.5f);
+                            videoPickerList.addView(t, Ui.lpm(LayoutParams.MATCH_PARENT,
+                                    LayoutParams.WRAP_CONTENT, 0, 0, 18, 0, 0));
+                            return;
+                        }
+                        if (videoPickerPath != null) {
+                            videoPickerPath.setText("找到 " + found.size() + " 个 MP4");
+                        }
+                        for (File f : found) {
+                            videoPickerList.addView(videoRow(cc, f), Ui.lpm(LayoutParams.MATCH_PARENT,
+                                    LayoutParams.WRAP_CONTENT, 0, 0, 0, 6, 0));
+                        }
+                    }
+                });
+            }
+        }, "wp-vscan").start();
+    }
+
+    private List<File> scanVideos() {
+        final List<File> out = new ArrayList<File>();
+        /* 去重：同一段视频会同时被「/sdcard/Movies」和「/sdcard」扫到，
+         * 列表里出现两条一模一样的行，用户会以为是两个文件。 */
+        final Set<String> seen = new HashSet<String>();
+        String[] roots = {udiskRoot(), "/sdcard/Download", "/sdcard/Movies",
+                "/sdcard/Pictures", "/sdcard/DCIM", "/sdcard"};
+        for (String r : roots) {
+            if (r == null) continue;
+            scanVideoDir(new File(r), 0, out, seen);
+            if (out.size() >= 60) break;
+        }
+        java.util.Collections.sort(out, new Comparator<File>() {
+            public int compare(File a, File b) {
+                return a.getName().compareToIgnoreCase(b.getName());
+            }
+        });
+        return out;
+    }
+
+    private void scanVideoDir(File dir, int depth, List<File> out, Set<String> seen) {
+        if (dir == null || depth > 2 || out.size() >= 60) return;
+        File[] fs;
+        try {
+            fs = dir.listFiles();
+        } catch (Throwable t) {
+            return;
+        }
+        if (fs == null) return;
+        for (File f : fs) {
+            if (out.size() >= 60) return;
+            if (f.getName().startsWith(".")) continue;
+            if (isVideoFile(f)) {
+                if (f.length() > 0 && f.length() <= WallpaperStore.MAX_VIDEO_BYTES
+                        && seen.add(f.getAbsolutePath())) {
+                    out.add(f);
+                }
+            }
+        }
+        for (File f : fs) {
+            if (f.isDirectory() && !f.getName().startsWith(".")) {
+                scanVideoDir(f, depth + 1, out, seen);
+            }
+        }
+    }
+
+    /** 校验 → 复制进车机存储 → 启用。全过程在后台线程，失败原因原样报给用户。 */
+    private void applyVideo(final String src) {
+        final Context app = getContext().getApplicationContext();
+        if (listener != null) listener.toast("正在校验并导入视频…");
+        new Thread(new Runnable() {
+            public void run() {
+                String reason = WallpaperStore.probeVideo(src);
+                String local = null;
+                if (reason == null) local = WallpaperStore.importVideo(app, src);
+                final String fLocal = local;
+                final String fReason = reason;
+                main.post(new Runnable() {
+                    public void run() {
+                        if (fLocal == null) {
+                            if (listener != null) {
+                                listener.toast(fReason != null ? ("不能用：" + fReason)
+                                        : "导入失败：视频没能写进车机存储");
+                            }
+                            return;
+                        }
+                        prefs.setVideoWallpaper(fLocal);
+                        prefs.setVideoWallpaperOn(true);
+                        if (videoPicker != null) videoPicker.setVisibility(GONE);
+                        rebuild();
+                        if (listener != null) {
+                            listener.onWallpaperChanged();
+                            listener.toast("动态壁纸已启用");
+                        }
+                    }
+                });
+            }
+        }, "wp-vimport").start();
     }
 
     /** 槽位当前状态文字。 */
@@ -350,6 +777,7 @@ public class WallpaperPage extends Page {
                 public void onClick(View v) {
                     prefs.setWallpaperPreset(night, preset);
                     prefs.clearWallpaperImage(night);
+                    prefs.setVideoWallpaperOn(false);   // v1.0.3：选了静态就停掉动态壁纸
                     rebuild();
                     if (listener != null) {
                         listener.onWallpaperChanged();
@@ -377,6 +805,7 @@ public class WallpaperPage extends Page {
                 lastSlotResetAt = now;
                 prefs.setWallpaperPreset(night, night ? WallpaperView.NIGHT_DEEP : WallpaperView.DAY_SUNSET);
                 prefs.clearWallpaperImage(night);
+                prefs.setVideoWallpaperOn(false);   // v1.0.3
                 rebuild();
                 if (listener != null) {
                     listener.onWallpaperChanged();
@@ -606,6 +1035,93 @@ public class WallpaperPage extends Page {
         }
     }
 
+    /* ---------- 删除已导入的视频（v1.0.3，用户要求） ---------- */
+
+    /** 视频卡删除确认：卡片上「点=切换」已占用手势，所以删除做成长按。 */
+    private void confirmDeleteVideo(final File f) {
+        if (prefs == null || f == null) return;
+        dismissDeleteOverlay();
+        Context c = getContext();
+        final String path = f.getAbsolutePath();
+
+        final FrameLayout scrim = Ui.frame(c);
+        scrim.setBackgroundColor(0x99000000);
+        scrim.setClickable(true);
+
+        LinearLayout panel = Ui.col(c);
+        panel.setBackground(Ui.glass(20f, 0xF20D1018, 0x28FFFFFF));
+        panel.setPadding(30, 24, 30, 24);
+        panel.setGravity(Gravity.CENTER);
+
+        panel.addView(Ui.text(c, "删除这个视频？", 17, Palette.TX, true));
+
+        TextView nm = Ui.text(c, f.getName(), 12, Palette.TX, false);
+        nm.setAlpha(0.55f);
+        nm.setSingleLine(true);
+        nm.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        nm.setGravity(Gravity.CENTER);
+        nm.setMaxWidth(360);
+        panel.addView(nm, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 6, 0, 0));
+
+        boolean inUse = prefs.isVideoWallpaperOn() && path.equals(prefs.getVideoWallpaper());
+        boolean ours = WallpaperStore.isManaged(c, path);
+        String note = inUse
+                ? "正在用作动态壁纸，删除后先退回静态壁纸。"
+                : (ours ? "文件会从车机存储里删掉。" : "只从列表里移除，U 盘上的原文件不动。");
+        TextView hint = Ui.text(c, note, 11, Palette.TX, false);
+        hint.setAlpha(0.5f);
+        hint.setGravity(Gravity.CENTER);
+        hint.setLineSpacing(0, 1.5f);
+        panel.addView(hint, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 12, 0, 0));
+
+        LinearLayout btns = Ui.row(c);
+        btns.setGravity(Gravity.CENTER);
+        btns.addView(confirmBtn(c, "取消", 0xE53A4450, 0xFFFFFFFF, new OnClickListener() {
+            public void onClick(View v) {
+                dismissDeleteOverlay();
+            }
+        }), Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, 12, 0));
+        btns.addView(confirmBtn(c, "删除", 0xE5B3261E, 0xFFFFFFFF, new OnClickListener() {
+            public void onClick(View v) {
+                dismissDeleteOverlay();
+                deleteVideo(path);
+            }
+        }), Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 12, 0, 0, 0));
+        panel.addView(btns);
+
+        scrim.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                dismissDeleteOverlay();
+            }
+        });
+        scrim.addView(panel, Ui.flGravity(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        addView(scrim, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        deleteOverlay = scrim;
+    }
+
+    /** 真删视频：先解绑动态壁纸（否则播放器拿着空路径会反复报错），再删托管目录里的文件。 */
+    private void deleteVideo(String path) {
+        if (prefs == null) return;
+        boolean wasOn = prefs.isVideoWallpaperOn() && path.equals(prefs.getVideoWallpaper());
+        boolean wasCurrent = path.equals(prefs.getVideoWallpaper());
+        if (wasOn) {
+            prefs.setVideoWallpaperOn(false);
+            prefs.setVideoWallpaper("");
+        } else if (wasCurrent) {
+            prefs.setVideoWallpaper("");
+        }
+        boolean gone = WallpaperStore.delete(getContext(), path);
+        rebuild();
+        if (listener != null) {
+            if (wasOn) listener.onWallpaperChanged();   // 壁纸要立刻退回静态
+            listener.toast(gone
+                    ? ("已删除" + (wasOn ? "，已退回静态壁纸" : ""))
+                    : "已从列表移除（原文件不在车机存储里）");
+        }
+    }
+
     private void applyImage(String path, boolean night) {
         String local = toLocal(path);
         if (local == null) {
@@ -613,6 +1129,7 @@ public class WallpaperPage extends Page {
             return;
         }
         prefs.setWallpaperImage(night, local);
+        prefs.setVideoWallpaperOn(false);   // v1.0.3：设静态图片就停掉动态壁纸
         rebuild();
         if (listener != null) {
             listener.onWallpaperChanged();

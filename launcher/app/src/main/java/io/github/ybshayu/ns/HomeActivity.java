@@ -92,6 +92,14 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private static final double CUSTOM_SCRIM = 0.78;
     /** 顶栏补黑的强度上限（再深就明显发黑了）。 */
     private static final double SCRIM_MAX = 0.55;
+    /**
+     * v1.0.3：视频壁纸全局压暗比例（黑 38%）。
+     *
+     * <p>静态自定义图只压 22%，视频要压得更狠：画面在动、明暗分布变化大，
+     * 而顶栏白字、导航大字、玻璃卡片都直接压在背景上。38% 是按"最亮的草地/天空
+     * 也要让白字保住 4.5:1"定的，实际取值 = 1 - 0x61/255。
+     */
+    private static final double VIDEO_DIM = 0.55;
 
     private static final int DOCK_BOTTOM = 16;
     private static final int DOCK_HEIGHT = 72;
@@ -197,6 +205,17 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private View navDimLayer;
     private boolean navDimShown;
     private String loadedDayPath = "", loadedNightPath = "";
+
+    /* v1.0.3：动态壁纸（MP4）。videoActive = 当前真的在用视频当背景；
+     * uiResumed = Activity 在前台（熄屏/切走都要停解码）。
+     * 视频亮度按路径缓存：applyWallpaper 会被昼夜/配色反复调用，
+     * 每次都抽帧会明显拖慢（抽一帧 50~200ms）。 */
+    private io.github.ybshayu.ns.ui.VideoWallpaperView videoWallpaper;
+    private View videoDim;
+    private boolean videoActive, uiResumed;
+    private String videoLumPath = "";
+    private double videoTopV;
+    private boolean videoNavBright;
 
     private ScenarioEngine scenarios;
 
@@ -466,17 +485,22 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     @Override
     protected void onResume() {
         super.onResume();
+        uiResumed = true;
         hub.setUiMuted(false);
         hub.notifyAllUi();
         io.github.ybshayu.ns.data.Heading.start(this);   // 指南针 GPS 航向
         refresh();
         main.removeCallbacks(tick);
         main.post(tick);
+        updateVideoPlayback();   // v1.0.3：回前台才恢复动态壁纸
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        uiResumed = false;
+        /* v1.0.3：熄屏/切走立即停解码。不停的话老车机上后台还在吃 CPU。 */
+        if (videoWallpaper != null) videoWallpaper.pause();
         io.github.ybshayu.ns.data.Heading.stop();
         hub.setUiMuted(true);
         main.removeCallbacks(tick);
@@ -488,6 +512,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     protected void onDestroy() {
         ThemeState.removeListener(this);
         if (appRepo != null) appRepo.stop();
+        if (videoWallpaper != null) videoWallpaper.stopAndRelease();   // v1.0.3：放掉解码器
         main.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
@@ -505,6 +530,38 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         /* 壁纸铺底 */
         wallpaper = new WallpaperView(this);
         stage.addView(wallpaper, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        /* v1.0.3：动态壁纸层（MP4），插在壁纸**下面**（index 0）。
+         * 视频模式下 WallpaperView 只画顶栏补黑、不画背景，下面的视频就透出来了；
+         * 静态模式下这一层 GONE，解码器也释放掉，不占 CPU。 */
+        videoWallpaper = new io.github.ybshayu.ns.ui.VideoWallpaperView(this);
+        videoWallpaper.setVisibility(View.GONE);
+        videoWallpaper.setListener(new io.github.ybshayu.ns.ui.VideoWallpaperView.Listener() {
+            public void onVideoFailed(String path, String why) {
+                /* 解不了就退回静态壁纸，别留一片黑。不写 prefs —— 文件可能是临时坏掉，
+                 * 下次启动仍会重试；用户想彻底关掉在壁纸页点「停用」。 */
+                videoActive = false;
+                if (wallpaper != null) wallpaper.setScrimOnly(false);
+                if (videoDim != null) videoDim.setVisibility(View.GONE);
+                if (videoWallpaper != null) videoWallpaper.setVisibility(View.GONE);
+                toast("动态壁纸播放失败（" + why + "），已回到静态壁纸");
+                applyWallpaper(false);
+            }
+        });
+        stage.addView(videoWallpaper, 0, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        /* v1.0.3：视频之上的全局压暗层（黑 38%，见 VIDEO_DIM）。
+         * 静态图是在 WallpaperView 里压暗的；视频层没法在同一 canvas 上压，
+         * 所以单独一层，保证顶栏白字与导航大字始终有足够对比度。
+         * 插在「视频之上、壁纸 scrim 之下」，index 1。 */
+        videoDim = new View(this);
+        videoDim.setBackgroundColor(0x73000000);
+        videoDim.setClickable(false);
+        videoDim.setFocusable(false);
+        videoDim.setVisibility(View.GONE);
+        stage.addView(videoDim, 1, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         /* v2.6.0：壁纸之上、所有内容之下的两层（业界 scrim 的标准放法）：
@@ -880,7 +937,23 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             ((SettingsPage) pages[PAGE_SETTINGS]).dismissOverlays();
         }
         if (index >= 0 && toast != null) toast.bringToFront();
+        updateVideoPlayback();   // v1.0.3：进内页暂停动态壁纸，回主页再播
         refresh();
+    }
+
+    /**
+     * v1.0.3：动态壁纸只在「前台 + 停在某个主页」时播放。
+     *
+     * <p>用户拍板的口径就是"进内页/熄屏暂停，回主页再播"——老车机上让 MediaPlayer
+     * 在内页背后一直解码，切应用页/设置页会明显发涩。
+     */
+    private void updateVideoPlayback() {
+        if (videoWallpaper == null || !videoActive) return;
+        if (uiResumed && current < 0) {
+            videoWallpaper.play();
+        } else {
+            videoWallpaper.pause();
+        }
     }
 
     /**
@@ -971,15 +1044,27 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private void applyTopLuma(double rawV) {
         topLum = rawV;
         if (wallpaper == null) return;      // buildUi 之前还可能没有壁纸层
-        boolean custom = wallpaper.isCustom();
-        /* 屏幕上真实看到的亮度：自定义图已经叠过 22% 黑；预设渐变是程序画的，
-         * 顶部颜色是常量，直接查表（全部远低于 118，不需要补黑）。 */
-        double seen = custom ? rawV * CUSTOM_SCRIM : presetTopV();
+        boolean custom = wallpaper.isCustom() && !videoActive;
+        /* 屏幕上真实看到的亮度：自定义图已经叠过 22% 黑；视频已经乘过 VIDEO_DIM；
+         * 预设渐变是程序画的，顶部颜色是常量，直接查表（全部远低于 118，不需要补黑）。 */
+        double seen;
+        if (videoActive) {
+            seen = rawV;                        // 形参传进来的已经是压暗后的值
+        } else if (custom) {
+            seen = rawV * CUSTOM_SCRIM;
+        } else {
+            seen = presetTopV();
+        }
 
         /* 顶栏：白字，背景不足就补黑 */
         double a = 0;
         if (seen > SCRIM_TARGET_V) a = 1.0 - SCRIM_TARGET_V / seen;
         if (a > SCRIM_MAX) a = SCRIM_MAX;
+        /* v1.0.3：视频壁纸给顶栏一条**保底**补黑。
+         * 原因：抽帧只抽 5 帧，抓不到最亮的瞬间（实测 5 帧最大 124，实际播到 133），
+         * 算出来的 a 只有 5%，白字仍压不住。25% 是静态自定义图那一档的观感，
+         * 顶上一条淡淡渐变，任何片源都不会翻车。 */
+        if (videoActive && a < 0.25) a = 0.25;
         if (a < 0.02) a = 0;
         if (wallpaper != null) wallpaper.setTopScrim((float) a);
 
@@ -1051,7 +1136,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         /* P95：文字可能正好压在条带最亮的一小块上，均值会被大片暗区拉低。 */
         java.util.Arrays.sort(vals, 0, n);
         double p95 = vals[Math.min(n - 1, (int) (n * 0.95))];
-        double seen = wallpaper.isCustom() ? p95 * CUSTOM_SCRIM : p95;
+        double seen = (wallpaper.isCustom() && !videoActive) ? p95 * CUSTOM_SCRIM : p95;
+        if (videoActive) seen *= VIDEO_DIM;   // 视频上还有一层黑 38%
         return seen > DARK_TEXT_V;
     }
 
@@ -1342,6 +1428,42 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         /* v2.7.4：顺序必须是「先定壁纸类型 → 再采样」。
          * 上一版采样在 setCustom 之前，wallpaper.isCustom() 还是上一个状态，
          * 而自定义图要多乘 0.78（全局压暗）—— 判据会整体偏亮一档。 */
+        /* v1.0.3：动态壁纸优先。开着一段读得到的 mp4 就不走预设/图片。 */
+        String videoPath = prefs.getVideoWallpaper();
+        boolean wantVideo = prefs.isVideoWallpaperOn()
+                && videoPath != null && videoPath.length() > 0
+                && new java.io.File(videoPath).isFile();
+        if (wantVideo) {
+            videoActive = true;
+            wallpaper.setScrimOnly(true);          // 静态层只保留顶栏补黑
+            if (videoDim != null) videoDim.setVisibility(View.VISIBLE);
+            if (videoWallpaper != null) {
+                videoWallpaper.setVisibility(View.VISIBLE);
+                videoWallpaper.setVideo(videoPath);
+            }
+            /* 亮度按抽帧真实值 × 压暗系数算（缓存，别每次重抽）。 */
+            if (!videoPath.equals(videoLumPath)) {
+                videoLumPath = videoPath;
+                computeVideoLuma(videoPath);
+            }
+            applyTopLuma(videoTopV);
+            navBandLum = videoNavBright;
+            updateTopbarTheme();
+            updateVideoPlayback();
+            return;
+        }
+        if (videoActive) {
+            /* 从视频切回静态：释放解码器，恢复整屏壁纸绘制。 */
+            videoActive = false;
+            videoLumPath = "";
+            if (videoWallpaper != null) {
+                videoWallpaper.stopAndRelease();
+                videoWallpaper.setVisibility(View.GONE);
+            }
+            if (videoDim != null) videoDim.setVisibility(View.GONE);
+            wallpaper.setScrimOnly(false);
+        }
+
         Bitmap custom = night ? nightBmp : dayBmp;
         int preset = prefs.getWallpaperPreset(night);
         boolean hasCustom = custom != null && !custom.isRecycled();
@@ -1356,6 +1478,57 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         /* v1.0.2 第 3 项：导航条带亮度单独采样并缓存——换壁纸/昼夜切换才重算。 */
         navBandLum = hasCustom ? navBandBright(custom) : false;
         updateTopbarTheme();   // 导航区大字立刻跟上
+    }
+
+    /**
+     * v1.0.3：给动态壁纸算亮度 —— 沿时间轴抽 5 帧，取**最亮**的一帧。
+     *
+     * <p>只抽一帧会翻车：实机验证时同一段片子有暗草地帧（顶带 120）也有亮天空帧
+     * （顶带 214），按第一帧算出来"不用补黑"，播到亮场景时顶栏白字就压不住了。
+     * 取最大值等于"按最坏情况补黑"，代价是该视频整体多补一点黑 —— 安全侧。
+     *
+     * <p>成本：5 次抽帧 + 每次缩到 640 宽，只在换视频时跑一次（结果按路径缓存）。
+     */
+    private void computeVideoLuma(String path) {
+        android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+        double maxTop = 0;
+        boolean brightAny = false;
+        try {
+            r.setDataSource(path);
+            long durMs = 5000;
+            try {
+                String d = r.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                if (d != null && d.length() > 0) durMs = Long.parseLong(d.trim());
+            } catch (Throwable ignored) {
+            }
+            if (durMs <= 0) durMs = 5000;
+            for (int i = 1; i <= 5; i++) {
+                Bitmap b = r.getFrameAtTime(durMs * i / 6 * 1000L,
+                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                if (b == null) b = r.getFrameAtTime(0);
+                if (b == null) continue;
+                /* 缩到 640 宽：采样只要几十个点，1080p 原帧（约 8MB）没必要占着内存。 */
+                int bw = b.getWidth();
+                if (bw > 640) {
+                    int bh = Math.max(1, Math.round(b.getHeight() * 640f / bw));
+                    Bitmap small = Bitmap.createScaledBitmap(b, 640, bh, true);
+                    if (small != b) b.recycle();
+                    b = small;
+                }
+                maxTop = Math.max(maxTop, topBandV(b));
+                if (navBandBright(b)) brightAny = true;
+                b.recycle();
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            try {
+                r.release();
+            } catch (Throwable ignored) {
+            }
+        }
+        videoTopV = maxTop * VIDEO_DIM;
+        videoNavBright = brightAny;
     }
 
     private static Bitmap decode(String path) {

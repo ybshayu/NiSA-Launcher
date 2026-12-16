@@ -20,6 +20,11 @@ public final class Prefs {
     private static final String K_WP_NIGHT = "wallpaperNight";
     private static final String K_WP_MODE = "wallpaperMode";   // 0 auto 1 day 2 night
     private static final String K_WP_LIST = "wallpaperList";
+    /* v1.0.3：动态壁纸（MP4）。path 记文件，On 记是否正在用 ——
+     * 分开存是为了「切回静态壁纸」时不必丢掉已经导入的视频，
+     * 用户点一下就能切回来（也不必重新从 U 盘导一遍）。 */
+    private static final String K_WP_VIDEO = "wallpaperVideo";
+    private static final String K_WP_VIDEO_ON = "wallpaperVideoOn";
 
 
     private static final String K_SCENES = "scenes";
@@ -84,6 +89,26 @@ public final class Prefs {
         JSONArray arr = new JSONArray();
         for (String s : list) arr.put(s);
         sp.edit().putString(K_WP_LIST, arr.toString()).apply();
+    }
+
+    /* ---------- 动态壁纸（MP4，v1.0.3） ---------- */
+
+    /** 当前选中的 MP4 路径（空 = 没导入过）。 */
+    public String getVideoWallpaper() {
+        return sp.getString(K_WP_VIDEO, "");
+    }
+
+    public void setVideoWallpaper(String path) {
+        sp.edit().putString(K_WP_VIDEO, path == null ? "" : path).apply();
+    }
+
+    /** 动态壁纸是否正在生效（关了但路径还在，随时可以再打开）。 */
+    public boolean isVideoWallpaperOn() {
+        return sp.getBoolean(K_WP_VIDEO_ON, false);
+    }
+
+    public void setVideoWallpaperOn(boolean on) {
+        sp.edit().putBoolean(K_WP_VIDEO_ON, on).apply();
     }
 
     /* v2.5.7：方控映射（getKeyMaps / setKeyMaps / clampAction）随方控一起删除。

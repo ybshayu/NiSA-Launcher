@@ -37,6 +37,11 @@ public final class WallpaperStore {
     private static final String DIR_NAME = "wallpapers";
     private static final int BUF = 65536;
 
+    /** v1.0.3：动态壁纸（MP4）单个文件上限。车机内置存储通常只有几百 MB。 */
+    public static final long MAX_VIDEO_BYTES = 150L * 1024 * 1024;
+    /** 硬解上限：超过 1080p 的片子在这颗芯片上基本解不动，导入时就拒掉。 */
+    private static final int MAX_VIDEO_W = 1920, MAX_VIDEO_H = 1080;
+
     /** Wallpaper images currently held by the launcher. */
     public static File dir(Context c) {
         File d = new File(c.getFilesDir(), DIR_NAME);
@@ -247,6 +252,123 @@ public final class WallpaperStore {
             Log.w(TAG, "delete failed " + path + ": " + t);
             return false;
         }
+    }
+
+    /**
+     * 动态壁纸能不能用。返回 null 表示合格；否则返回**给用户看的原因**。
+     *
+     * <p>拦截项与理由（都写在用户点了之后弹出的提示里，不静默失败）：
+     * 编码只收 H.264 —— 这台 i.MX6 的硬解只保证 AVC，其它编码要靠软解，1080p 会卡死；
+     * 分辨率收到 1080p、体积收到 150MB 是同一套考虑（解码 + 内置存储）。
+     */
+    public static String probeVideo(String src) {
+        if (src == null || src.length() == 0) return "没有选中文件";
+        try {
+            File f = new File(src);
+            if (!f.isFile()) return "文件不存在（U 盘被拔掉？）";
+            if (!src.toLowerCase().endsWith(".mp4")) return "只支持 MP4 文件";
+            if (f.length() <= 0) return "文件是空的";
+            if (f.length() > MAX_VIDEO_BYTES) {
+                return "文件 " + (f.length() / (1024 * 1024)) + "MB，超过 150MB 上限，请压缩后再导入";
+            }
+            android.media.MediaExtractor ex = new android.media.MediaExtractor();
+            try {
+                ex.setDataSource(src);
+                String mime = null;
+                int w = 0, h = 0;
+                for (int i = 0; i < ex.getTrackCount(); i++) {
+                    android.media.MediaFormat mf = ex.getTrackFormat(i);
+                    String m = mf.getString(android.media.MediaFormat.KEY_MIME);
+                    if (m != null && m.startsWith("video/")) {
+                        mime = m;
+                        if (mf.containsKey(android.media.MediaFormat.KEY_WIDTH)) {
+                            w = mf.getInteger(android.media.MediaFormat.KEY_WIDTH);
+                        }
+                        if (mf.containsKey(android.media.MediaFormat.KEY_HEIGHT)) {
+                            h = mf.getInteger(android.media.MediaFormat.KEY_HEIGHT);
+                        }
+                        break;
+                    }
+                }
+                if (mime == null) return "文件里没有视频轨";
+                if (!"video/avc".equals(mime)) {
+                    return "编码是 " + mime + "，车机只支持 H.264（AVC）的 MP4";
+                }
+                if (w > MAX_VIDEO_W || h > MAX_VIDEO_H) {
+                    return "分辨率 " + w + "×" + h + " 超过 1080p，车机解不动";
+                }
+                return null;
+            } finally {
+                try {
+                    ex.release();
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            return "读取失败：" + t;
+        }
+    }
+
+    /**
+     * 把 MP4 复制进内部存储并返回本地路径。
+     *
+     * <p>和 {@link #importImage} 一样：失败返回 null，绝不把 U 盘路径当成本地路径返回
+     * （拔盘后视频就没了，那种"看起来成功"的导入是 v3.9.3 修掉的老问题）。
+     */
+    public static String importVideo(Context c, String src) {
+        if (src == null || src.length() == 0) return null;
+        try {
+            File localDir = dir(c);
+            if (!localDir.isDirectory() && !localDir.mkdirs()) {
+                Log.w(TAG, "importVideo: cannot create " + localDir);
+                return null;
+            }
+            if (isManaged(c, src)) return src;
+            File in0 = new File(src);
+            if (!in0.isFile()) {
+                Log.w(TAG, "importVideo: source missing " + src);
+                return null;
+            }
+            if (in0.length() > MAX_VIDEO_BYTES) {
+                Log.w(TAG, "importVideo: too big " + in0.length());
+                return null;
+            }
+            File dst = uniqueFile(localDir, src);
+            copy(in0, dst);
+            if (!dst.isFile() || dst.length() != in0.length()) {
+                Log.w(TAG, "importVideo: copy mismatch " + dst);
+                return null;
+            }
+            Log.i(TAG, "importVideo ok " + src + " -> " + dst.getAbsolutePath()
+                    + " (" + dst.length() + " bytes)");
+            return dst.getAbsolutePath();
+        } catch (Throwable t) {
+            Log.w(TAG, "importVideo failed " + src + ": " + t);
+            return null;
+        }
+    }
+
+    /** 已导入的视频（新的在前）。壁纸页用它做"切换已导入视频"的列表。 */
+    public static java.util.List<File> listVideos(Context c) {
+        java.util.ArrayList<File> out = new java.util.ArrayList<File>();
+        File[] fs;
+        try {
+            fs = dir(c).listFiles();
+        } catch (Throwable t) {
+            return out;
+        }
+        if (fs == null) return out;
+        for (File f : fs) {
+            if (f.isFile() && f.getName().toLowerCase().endsWith(".mp4")) out.add(f);
+        }
+        java.util.Collections.sort(out, new java.util.Comparator<File>() {
+            public int compare(File a, File b) {
+                long d = b.lastModified() - a.lastModified();
+                if (d != 0) return d > 0 ? 1 : -1;
+                return a.getName().compareToIgnoreCase(b.getName());
+            }
+        });
+        return out;
     }
 
     private static void copy(File in0, File dst) throws Exception {
