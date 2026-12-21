@@ -75,7 +75,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
     /** 编辑模式顶部的操作条。 */
     private LinearLayout arrangeBar;
     private TextView arrangeHint;
-    /** 右下角「编辑」入口（编辑模式下文字变「完成」）。 */
+    /** 左下角「编辑」入口（编辑模式下文字变「完成」）。 */
     private TextView arrangeFab;
     /** 「已隐藏」全屏浮层。 */
     private View hiddenOverlay;
@@ -101,7 +101,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
         sv.setOverScrollMode(OVER_SCROLL_NEVER);
         grid = Ui.col(c);
         /* v2.5.2：网格底部留呼吸位 —— 滚到底时最后一行不会贴着 Dock。
-         * P3-16：从 18 加到 60，给右下角「编辑」胶囊（高 52、离底 96）让位。
+         * P3-16：从 18 加到 60，给左下角「编辑」胶囊（高 52、离底 96）让位。
          * 原来 18 时滚到底，最后一行会被胶囊压住一半（实测截图确认过）。 */
         grid.setPadding(0, 0, 0, 60);
         sv.addView(grid, new LinearLayout.LayoutParams(
@@ -256,7 +256,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
             } else if (category == 2) {
                 msg = "没有系统应用";
             } else if (hidden.size() > 0) {
-                msg = "应用都被隐藏了 · 点右下角「编辑」，再用顶部「已隐藏」恢复";
+                msg = "应用都被隐藏了 · 点左下角「编辑」，再用顶部「已隐藏」恢复";
             } else {
                 msg = "没有找到可启动的应用";
             }
@@ -512,7 +512,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
         });
         /* 挂在 Page 自己身上：切页时随页面一起隐藏，不需要额外清理。
          * 底边 96 = Dock(16 + 72) + 8，不会压到常驻 Dock。 */
-        addView(arrangeFab, Ui.flpm(86, 52, Gravity.END | Gravity.BOTTOM, 0, 0, 34, 96));
+        addView(arrangeFab, Ui.flpm(86, 52, Gravity.START | Gravity.BOTTOM, 34, 0, 0, 96));
         updateArrangeFab();
     }
 
@@ -534,30 +534,37 @@ public class AppsPage extends Page implements AppRepo.Listener {
 
         arrangeHint = Ui.text(c, "", 13, Palette.TX, false);
         arrangeHint.setAlpha(0.85f);
-        arrangeBar.addView(arrangeHint);
-        arrangeBar.addView(Ui.spacer(c));
+        arrangeHint.setSingleLine(true);
+        arrangeHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        arrangeBar.addView(arrangeHint, Ui.lpm(LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT, 1f, 0, 0, 0, 0));
 
         TextView hid = Ui.text(c, "已隐藏 0", 13, Palette.TX, true);
         hid.setTag("hid");
+        hid.setGravity(Gravity.CENTER);
+        hid.setSingleLine(true);
         hid.setBackground(Ui.glass(13f, 0x22FFFFFF, 0x33FFFFFF));
-        hid.setPadding(14, 7, 14, 7);
+        hid.setPadding(16, 8, 16, 8);
         hid.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
                 showHiddenOverlay();
             }
         });
-        arrangeBar.addView(hid, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
-                0, 0, 0, 0, 10));
+        arrangeBar.addView(hid, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 0, 12, 0));
 
         TextView done = Ui.text(c, "完成", 13, 0xFFFFFFFF, true);
+        done.setGravity(Gravity.CENTER);
+        done.setSingleLine(true);
         done.setBackground(Ui.glass(13f, 0xFF2E6BF0, 0));
-        done.setPadding(16, 7, 16, 7);
+        done.setPadding(16, 8, 16, 8);
         done.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
                 setArrangeMode(false);
             }
         });
-        arrangeBar.addView(done);
+        arrangeBar.addView(done, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 0, 0, 0));
 
         arrangeBar.setVisibility(GONE);
         body.addView(arrangeBar, 0, Ui.lpm(LayoutParams.MATCH_PARENT,

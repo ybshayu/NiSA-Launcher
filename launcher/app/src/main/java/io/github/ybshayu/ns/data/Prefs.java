@@ -251,6 +251,30 @@ public final class Prefs {
         sp.edit().putString(K_USER_COLOR, arr.toString()).apply();
     }
 
+    /* ---------- 导航卡不透明度（v1.0.5，5..100，100 = 设计原样） ---------- */
+    private static final String K_NAV_CARD_PCT = "navCardPct";
+
+    public int getNavCardPct() {
+        return sp.getInt(K_NAV_CARD_PCT, 100);
+    }
+
+    public void setNavCardPct(int pct) {
+        /* 用 commit 而不是 apply：这个值拖动时只在松手存一次，同步落盘更稳
+         * —— apply 是异步的，车机直接断电/被 force-stop 时实测会丢（2026-12-17）。 */
+        sp.edit().putInt(K_NAV_CARD_PCT, pct).commit();
+    }
+
+    /* ---------- 普通卡片不透明度（天气 / 音乐 / 胎压 / Dock 等，5..100，100 = 设计原样） ---------- */
+    private static final String K_CARD_PCT = "cardPct";
+
+    public int getCardPct() {
+        return sp.getInt(K_CARD_PCT, 100);
+    }
+
+    public void setCardPct(int pct) {
+        sp.edit().putInt(K_CARD_PCT, pct).commit();
+    }
+
     /* ---------- 导航壁纸模式（导航时压暗壁纸） ---------- */
 
     public boolean getNavDim() {

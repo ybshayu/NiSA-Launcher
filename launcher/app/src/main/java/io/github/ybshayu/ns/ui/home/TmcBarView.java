@@ -35,9 +35,16 @@ public class TmcBarView extends android.view.View {
     private int[] states = new int[0];
     private float[] ratios = new float[0];
     private String tip = "";
+    /** v1.0.5：只画彩色带（文字由外部单独一行承载），条子垂直居中且撑满。 */
+    private boolean barOnly;
 
     public TmcBarView(Context c) {
         super(c);
+    }
+
+    public void setBarOnly(boolean b) {
+        this.barOnly = b;
+        invalidate();
     }
 
     /** ratios 会被归一化到和为 1；tip 为条子下方的说明（可空）。 */
@@ -65,6 +72,7 @@ public class TmcBarView extends android.view.View {
 
         // 参考桌面：条子占高度 40%，顶部对齐，段与段之间留 2px 缝
         float barH = Math.max(8f, h * 0.40f);
+        float barTop = barOnly ? (h - barH) / 2f : 0f;
         float x = 0f;
         int n = Math.min(states.length, ratios.length);
         for (int i = 0; i < n; i++) {
@@ -73,14 +81,14 @@ public class TmcBarView extends android.view.View {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(colorFor(states[i]));
             paint.setAlpha(220);
-            r.set(x, 0f, x + segW - 2f, barH);
+            r.set(x, barTop, x + segW - 2f, barTop + barH);
             canvas.drawRoundRect(r, barH / 2f, barH / 2f, paint);
             x += segW;
         }
         paint.setAlpha(255);
 
         // 参考桌面：条子下方一行提示（居中、贴底）
-        if (tip.length() > 0) {
+        if (!barOnly && tip.length() > 0) {
             paint.setStyle(Paint.Style.FILL);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTypeface(Typeface.DEFAULT_BOLD);

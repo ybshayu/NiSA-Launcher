@@ -20,11 +20,10 @@ import android.util.Log;
  * VehicleSignals parcel field order (from its readFromParcel):
  *   speed, lights, reverse, pkb, EQpin(String), cameraType(String),
  *   flDoor, frDoor, rlDoor, rrDoor, backDoor,
- *   <b>4 × int（原胎压，v2.5.2 起只读不存）</b>, turnLight,
- *   mainSeatbelt, subSeatbelt, acc, productTypeMcu, productTypeBsp
+ *   4 × int 胎压（FL, FR, RL, RR；v2.5.2 一度只读不存，现按胎压卡需求恢复保存）,
+ *   turnLight, mainSeatbelt, subSeatbelt, acc, productTypeMcu, productTypeBsp
  *
- * <p><b>警告</b>：这 4 个 int 必须照旧读掉，只是不再保存。删了它们后面所有字段
- * （转向灯 / 安全带 / ACC / 产品型号）会整体错位 4 个 int。
+ * <p><b>警告</b>：这 4 个 int 必须照旧读满，少读一个后面所有字段整体错位。
  *
  * Callback com.hsae.autosdk.diagnose.IDiagnoseCallback:
  *   code 18 = onVehicleSignalsResponse(VehicleSignals)
@@ -57,6 +56,9 @@ public final class DiagnoseClient {
         public int speed = -1, lights = -1, reverse, pkb = -1;
         public String eqPin = "", cameraType = "";
         public int flDoor = -1, frDoor = -1, rlDoor = -1, rrDoor = -1, backDoor = -1;
+        /* 胎压 4 个 int：FL, FR, RL, RR。v2.5.2 曾按用户要求"读掉就丢"，
+         * 现在卡片页要显示胎压，改成正常保存（字段顺序绝不能动，见类注释）。 */
+        public int tpFL = -1, tpFR = -1, tpRL = -1, tpRR = -1;
         public int turnLight = -1, mainSeatbelt = -1, subSeatbelt = -1, acc = -1;
         public int productTypeMcu = -2, productTypeBsp = -1;
 
@@ -65,6 +67,7 @@ public final class DiagnoseClient {
             return "speed=" + speed + " lights=" + lights + " pkb=" + pkb
                     + " doors=" + flDoor + "/" + frDoor + "/" + rlDoor + "/" + rrDoor
                     + "/" + backDoor
+                    + " tp=" + tpFL + "/" + tpFR + "/" + tpRL + "/" + tpRR
                     + " turn=" + turnLight + " acc=" + acc;
         }
     }
@@ -160,12 +163,12 @@ public final class DiagnoseClient {
         s.rlDoor = p.readInt();
         s.rrDoor = p.readInt();
         s.backDoor = p.readInt();
-        /* v2.5.2：胎压 4 个 int —— 桌面不显示胎压，但**必须照旧读掉**，
-         * 否则后面的 turnLight / 安全带 / ACC / 产品型号全部错位。 */
-        p.readInt();
-        p.readInt();
-        p.readInt();
-        p.readInt();
+        /* 胎压 4 个 int，顺序 FL, FR, RL, RR（原 v2.5.2 的"只读不存"改回保存）。
+         * 这四个位置千万不能少读，否则后面的 turnLight / 安全带 / ACC / 产品型号全部错位。 */
+        s.tpFL = p.readInt();
+        s.tpFR = p.readInt();
+        s.tpRL = p.readInt();
+        s.tpRR = p.readInt();
         s.turnLight = p.readInt();
         s.mainSeatbelt = p.readInt();
         s.subSeatbelt = p.readInt();

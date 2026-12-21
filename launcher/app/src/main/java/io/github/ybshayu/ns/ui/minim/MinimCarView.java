@@ -35,20 +35,40 @@ public class MinimCarView extends View {
 
     /** v2.9.1：实车宽目标 = v2.9.0 的 62% × 2/3 ≈ 卡宽 41.3%；高度上限同步 ×2/3。 */
     private static final float CAR_W_FRAC = 0.62f * 2f / 3f;
-    private static final float CAR_H_FRAC = 0.92f * 2f / 3f;
+    private static final float CAR_H_FRAC = 0.78f;   // 2026-12-21：导航模块变多后放宽高度占比，车模不再被压成一条
 
     private final Bitmap car;
     /** alpha 包围盒（实车像素区域），构造期扫描一次；空 Rect = 用整图兜底。 */
     private final Rect bbox = new Rect();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    /** 车模改白：先去饱和，再整体提亮（保留车窗、缝隙等结构，不能直接 SRC_IN 涂白）。 */
+    private final android.graphics.ColorMatrixColorFilter whiteTint;
     private final Rect src = new Rect();
     private final RectF dst = new RectF();
 
     public MinimCarView(Context c) {
         super(c);
+        whiteTint = new android.graphics.ColorMatrixColorFilter(buildWhiteMatrix());
         car = BitmapFactory.decodeResource(getResources(),
                 MinimSkin.night() ? R.drawable.mm_car_suv_drak : R.drawable.mm_car_suv);
         scanBbox();
+    }
+
+    /**
+     * 纯白车模（用户 2026-12-21：不要银白，要纯白）。
+     *
+     * <p>做法：先按亮度加权压成单色，再只留 28% 的原亮度做阴影、整体抬到 190/255：
+     * 车身亮部（原亮度 ≈0.75）落在 0.98~1.0 → 纯白；车窗、缝隙（亮度 ≈0.2）落在
+     * 0.85 左右 → 淡灰，保留一点点结构，不至于糊成一坨白饼。
+     * 直接 SRC_IN 涂白会丢掉全部轮廓，所以不用那种写法。
+     */
+    private static android.graphics.ColorMatrix buildWhiteMatrix() {
+        android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix(new float[]{
+                0.084f, 0.164f, 0.032f, 0, 190,
+                0.084f, 0.164f, 0.032f, 0, 190,
+                0.084f, 0.164f, 0.032f, 0, 190,
+                0, 0, 0, 1, 0});
+        return cm;
     }
 
     /** 原图 251×284 带透明边，扫描 alpha>8 的包围盒（实车约 144×208）。 */
@@ -92,6 +112,7 @@ public class MinimCarView extends View {
         }
         /* 车底贴视图底缘（cj 信息条上方），水平居中。 */
         dst.set((w - carW) / 2f, h - carH, (w + carW) / 2f, h);
+        paint.setColorFilter(whiteTint);
         cv.drawBitmap(car, src, dst, paint);
     }
 }

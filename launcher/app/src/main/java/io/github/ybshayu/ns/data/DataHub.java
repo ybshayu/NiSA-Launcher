@@ -225,6 +225,12 @@ public final class DataHub {
         public int[] diagDoors = {-1, -1, -1, -1, -1}; // FL,FR,RL,RR,trunk raw
         public int lights = -1;                      // raw lights bitfield
         public boolean diagOnline, doorsKnown;
+
+        // ---- 胎压（同一帧里的 4 个 int，顺序 FL,FR,RL,RR；-1 = 未知）----
+        /* 量纲未定：总线上是裸 int，既可能是 kPa(255) 也可能是 0.1kPa(2550)。
+         * 显示层用 TireCard.kpaOf() 做自适应换算，原始值同时写进飞行日志备查。 */
+        public int[] tire = {-1, -1, -1, -1};
+        public boolean tireKnown;
     }
 
     /**

@@ -60,11 +60,17 @@ public class TrafficLampView extends View {
 
         int active = red ? Palette.RED : Palette.GRN2;
 
+        /* v1.0.5：卡片高度被加大到 128 以贴合下方车道卡，但卡片里的内容
+         * （灯泡、数字、灯色文字）仍按原来的 100 高排版，整体垂直居中，
+         * 否则数字会被一起放大、比例走样。 */
+        float bh = 100f;
+        float top = (h - bh) / 2f;
+
         /* 外壳：主题玻璃（参考桌面 v2.6.1 起的做法，不用死黑块）。
          * 圆角 28 是 参考桌面的 1920 空间值，缩放 2/3 → 19。 */
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Palette.card());
+        paint.setColor(Palette.navCard());
         house.set(0, 0, w, h);
         canvas.drawRoundRect(house, 19f, 19f, paint);
         paint.setStyle(Paint.Style.STROKE);
@@ -75,16 +81,16 @@ public class TrafficLampView extends View {
 
         // 左侧两颗灯泡（参考桌面比例原样：cx=16%, r=min(14%h, 9%w), cy=31%/69%）
         float cx = w * 0.16f;
-        float r = Math.min(h * 0.14f, w * 0.09f);
-        drawBead(canvas, cx, h * 0.31f, r, Palette.RED, red);
-        drawBead(canvas, cx, h * 0.69f, r, Palette.GRN2, !red);
+        float r = Math.min(bh * 0.14f, w * 0.09f);
+        drawBead(canvas, cx, top + bh * 0.31f, r, Palette.RED, red);
+        drawBead(canvas, cx, top + bh * 0.69f, r, Palette.GRN2, !red);
 
         // 右侧数字 + 灯色文字（参考桌面原样位置与比例）
         paint.setShader(null);
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setTypeface(Typeface.DEFAULT_BOLD);
         String num = seconds > 0 ? String.valueOf(seconds) : "--";
-        float numSize = h * 0.58f;
+        float numSize = bh * 0.58f;
         float maxNumW = w - w * 0.32f - w * 0.05f;   // 灯泡右边可用宽度
         paint.setTextSize(numSize);
         float numW = paint.measureText(num);
@@ -93,9 +99,9 @@ public class TrafficLampView extends View {
             paint.setTextSize(numSize);
         }
         paint.setColor(active);
-        canvas.drawText(num, w * 0.63f, h * 0.60f, paint);
-        paint.setTextSize(h * 0.18f);
-        canvas.drawText(red ? "红灯" : "绿灯", w * 0.63f, h * 0.90f, paint);
+        canvas.drawText(num, w * 0.63f, top + bh * 0.60f, paint);
+        paint.setTextSize(bh * 0.18f);
+        canvas.drawText(red ? "红灯" : "绿灯", w * 0.63f, top + bh * 0.90f, paint);
     }
 
     /** 灯泡：亮的带光晕 + 白圈，灭的压到 20% 亮度（参考桌面 drawBead 原样）。 */

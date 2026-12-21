@@ -171,8 +171,9 @@ public class StatusBar extends FrameLayout {
         icons.add(pinIcon);
         left.addView(pinIcon, Ui.lpm(16, 16, 0, 0, 0, 8, 0));
 
-        location = addText(c, left, "", 17, false);
-        location.setAlpha(0.95f);
+        /* v1.0.5：顶栏「城市 / 时间 / 日期」颜色与字重统一 —— 全部纯白（Palette.TX）
+         * + 粗体，不再各自挂 0.95 / 0.9 的半透明 alpha，远看三截深浅不一（用户 2026-12-17）。 */
+        location = addText(c, left, "", 17, true);
         location.setSingleLine(true);
         location.setEllipsize(android.text.TextUtils.TruncateAt.END);
         location.setMaxWidth(180);
@@ -184,8 +185,7 @@ public class StatusBar extends FrameLayout {
         LinearLayout mid = Ui.row(c);
         mid.setGravity(Gravity.CENTER_VERTICAL);
         clock = addText(c, mid, "--:--", 29, true);
-        date = addText(c, mid, "", 19, false);
-        date.setAlpha(0.9f);
+        date = addText(c, mid, "", 19, true);
         ((LinearLayout.LayoutParams) date.getLayoutParams()).leftMargin = 12;
         addView(mid, Ui.flGravity(WRAP, WRAP, Gravity.CENTER));
 
@@ -196,12 +196,16 @@ public class StatusBar extends FrameLayout {
         capsule = Ui.row(c);
         capsule.setGravity(Gravity.CENTER_VERTICAL);
         capsule.setBackground(Ui.glass(999f, 0x33FFFFFF, 0));
-        capsule.setPadding(12, 5, 14, 5);
+        /* v1.0.5：用户要求与右侧开关胶囊同高同号字。
+         * 右侧 = 4 上内边距 + Toggle 最小高 40 + 4 下内边距 = 48 设计 px，
+         * 这里用最小高度直接对齐 48，字号 13 → 14 与 Toggle 标签一致。 */
+        capsule.setPadding(14, 0, 16, 0);
+        capsule.setMinimumHeight(48);
         capsule.setVisibility(GONE);
         View dot = new View(c);
         dot.setBackground(Ui.oval(Palette.GRN, 0));
         capsule.addView(dot, Ui.lp(7, 7));
-        capsuleText = addText(c, capsule, "导航中", 13, true);
+        capsuleText = addText(c, capsule, "导航中", 14, true);
         ((LinearLayout.LayoutParams) capsuleText.getLayoutParams()).leftMargin = 7;
         right.addView(capsule, Ui.lpm(WRAP, WRAP, 0, 0, 0, 10, 0));
 

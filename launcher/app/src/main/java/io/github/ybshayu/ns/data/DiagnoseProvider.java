@@ -97,21 +97,33 @@ public final class DiagnoseProvider {
 
     private int lastIllLog = Integer.MIN_VALUE;
 
+    /** 上一次记录的胎压原始值，用于"只变了才写日志"。 */
+    private String lastTpLog = "";
+
     private void apply(DiagnoseClient.Signals s, String via) {
         DataHub.Car c = hub.car;
         boolean changed;
+        boolean tireChanged;
         synchronized (c) {
             changed = c.lights != s.lights
                     || c.diagDoors[0] != s.flDoor || c.diagDoors[1] != s.frDoor
                     || c.diagDoors[2] != s.rlDoor || c.diagDoors[3] != s.rrDoor
                     || c.diagDoors[4] != s.backDoor
                     || (s.pkb >= 0 && c.parkState != s.pkb);
+            tireChanged = c.tire[0] != s.tpFL || c.tire[1] != s.tpFR
+                    || c.tire[2] != s.tpRL || c.tire[3] != s.tpRR;
             c.lights = s.lights;
             c.diagDoors[0] = s.flDoor;
             c.diagDoors[1] = s.frDoor;
             c.diagDoors[2] = s.rlDoor;
             c.diagDoors[3] = s.rrDoor;
             c.diagDoors[4] = s.backDoor;
+            c.tire[0] = s.tpFL;
+            c.tire[1] = s.tpFR;
+            c.tire[2] = s.tpRL;
+            c.tire[3] = s.tpRR;
+            /* 四个都是 -1 时视为"这台车没上报胎压"，卡片显示 --。 */
+            c.tireKnown = s.tpFL > 0 || s.tpFR > 0 || s.tpRL > 0 || s.tpRR > 0;
             if (s.pkb >= 0) c.parkState = s.pkb;
             if (s.acc >= 0) c.acc = s.acc != 0;
             c.doorsKnown = s.flDoor > -1;
@@ -120,6 +132,14 @@ public final class DiagnoseProvider {
                 c.speed = s.speed;
             }
             c.updatedMs = SystemClock.elapsedRealtime();
+        }
+        /* 胎压量纲未定（kPa 还是 0.1kPa），原始值先进日志，真车跑一次就能校准。 */
+        if (tireChanged) {
+            String tp = s.tpFL + "/" + s.tpFR + "/" + s.tpRL + "/" + s.tpRR;
+            if (!tp.equals(lastTpLog)) {
+                lastTpLog = tp;
+                hub.fl().log("TPMS", "raw(FL/FR/RL/RR)=" + tp + " via=" + via);
+            }
         }
         // v3.2.1: raw lights bitmask (bit mapping TBD by B2 vs real headlights)
         if (s.lights != lastIllLog) {

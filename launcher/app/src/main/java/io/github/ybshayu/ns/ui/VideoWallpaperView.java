@@ -153,6 +153,9 @@ public class VideoWallpaperView extends TextureView implements TextureView.Surfa
                 public void onPrepared(MediaPlayer m) {
                     prepared = true;
                     main.removeCallbacks(prepareWatchdog);
+                    /* 部分老 ROM 在 prepare 后会把播放器音量重置回默认，这里再压一次，
+                     * 保证动态壁纸全程静音、不抢导航播报。 */
+                    m.setVolume(0f, 0f);
                     if (wantPlay) {
                         try {
                             m.start();

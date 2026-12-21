@@ -163,6 +163,16 @@ public final class IconPaths {
     public static final String PIN = "M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6ZM12 14v7";
     public static final String CHECK = "M4.5 12.5l5 5 10-11";
     public static final String CAMERA = circle(12f, 12f, 8.5f) + "M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2";
+
+    /** 测速抓拍（CAMERA_TYPE 1015）：相机机身 + 镜头 + 三脚架。 */
+    public static final String EYE_SPEED = rrect(6f, 5f, 12f, 8f, 1.5f)
+            + circle(12f, 9f, 2.2f) + "M12 13v6M8.5 19h7";
+    /** 监控摄像头（CAMERA_TYPE 1017）：枪机机身 + 镜头 + 支架。 */
+    public static final String EYE_MONITOR = rrect(4f, 8f, 13f, 8f, 1.5f)
+            + circle(18f, 12f, 2.3f) + "M4 12H2.5M6 16v4";
+    /** 通用电子眼（未识别类型回落）：沿用定位十字圈。 */
+    public static final String EYE_GENERIC = CAMERA;
+
     public static final String SUN = circle(12f, 12f, 4.6f)
             + "M12 1.6v2.4M12 20v2.4M1.6 12H4M20 12h2.4M4.6 4.6l1.7 1.7M17.7 17.7l1.7 1.7M19.4 4.6l-1.7 1.7M6.3 17.7l-1.7 1.7";
     public static final String SPEED = circle(12f, 12f, 9f) + "M8 12h8";

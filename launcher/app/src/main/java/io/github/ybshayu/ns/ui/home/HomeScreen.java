@@ -11,7 +11,6 @@ import io.github.ybshayu.ns.data.Prefs;
 import io.github.ybshayu.ns.data.DataHub;
 import io.github.ybshayu.ns.ui.Ui;
 import io.github.ybshayu.ns.ui.minim.MinimHome;
-import io.github.ybshayu.ns.ui.minim.MinimPaperView;
 
 /**
  * 主页三页容器（v1.7.0 双页，v1.9.0 加第三页极简模式）。
@@ -66,6 +65,10 @@ public class HomeScreen extends FrameLayout {
     private static final int CARDS_BOTTOM = 26;
     /* v2.0.0：三张卡的标题行已删除，卡片高度相应缩掉 24px，不保留标题占位。 */
     private static final int CARDS_HEIGHT = 188;
+    /** v1.0.5：信息页天气兜底块的锚点 —— 与底部 Dock 左边对齐、贴在 Dock 上方，
+     *  位置固定，不再随导航状态移动或隐藏。 */
+    private static final int WEATHER_X = 26;
+    private static final int WEATHER_Y = 520;
 
     /**
      * v2.2.0：顶栏不再挂在 HomeScreen 里（进内页时整个 HomeScreen 会被 GONE，
@@ -83,27 +86,34 @@ public class HomeScreen extends FrameLayout {
     /* v2.3.0：宽度动画从导航卡移植到**音乐卡**（用户要求保持同一套逻辑）。
      * 播放中 1.85、无播放 0.85，让出的宽度给应用卡，三卡总权重不变。 */
     private static final float W_MUSIC_ACTIVE = 1.85f;
-    private static final float W_APP_ACTIVE = 0.62f;   // ≈2 个应用图标宽
+    /* 第三格在 v1.0.3 从「应用卡」换成「胎压卡」（用户要求）：
+     * 胎压要读四个角，不能像应用图标那样压到 0.62，最低留 1.10。
+     * 窄的时候仍比音乐卡空闲态宽，四角数字不会挤。 */
+    private static final float W_TIRE_ACTIVE = 1.10f;
     private static final float W_MUSIC_IDLE = 0.85f;
-    private static final float W_APP_IDLE = 1.40f;
+    private static final float W_TIRE_IDLE = 1.40f;
 
     /** 当前是不是宽音乐卡；用来避免每秒重排一次。 */
     private boolean musicWide = true;
 
     private final TravelCard travelCard;
     private final MusicCard musicCard;
-    private final AppCard appCard;
+    /** 第三格：胎压卡（v1.0.3 替换原 AppCard，应用入口改走顶栏「应用」）。 */
+    private final TireCard tireCard;
     /** v2.3.0：卡片主页的导航/巡航区（与信息页共用 NavZone）。 */
     private final NavZone navZone;
 
-    private final AppCard appCardRef;
-
-    /* ---- 三页 ---- */
-    private final View pageHome;        // 页 0：信息页式导航区 + 三张卡
-    private final NavPanels pageNav;    // 页 1：信息页式
-    private final MinimHome pageMinim;  // 页 2：极简模式
-    /** 极简页专用浅色壁纸（只在页 2 可见，见 {@link MinimPaperView}）。 */
-    private final MinimPaperView minimPaper;
+    /* ---- 两页（v1.0.4：极简页按用户要求整页删除） ----
+     * v1.0.5：用户要求把两页的导航信息整块互换（功能不变，只换位置）：
+     *   页 0 卡片主页 → 竖向导航卡（NavPanels：NavInfoCard + 天气/时钟兜底槽位）
+     *   页 1 信息页   → 卡片式导航区（NavZone：灯卡 / 车速卡 / 大导航条 / 车道卡）*/
+    /** v1.0.5：信息页左上角的天气/时钟兜底块（导航开启时让位给红绿灯读秒）。 */
+    private final WeatherClockBox infoWeather;
+    private final View pageHome;        // 页 0：导航卡 + 三张卡
+    private final NavPanels pageNav;    // 页 0 的导航层：竖向导航卡 + 天气/时钟兜底
+    private final View pageInfo;        // 页 1：卡片式导航区（NavZone）
+    /** v1.0.5：页 2 极简页（三张全高竖卡），铺满整屏、不挂顶栏/Dock。 */
+    private final MinimHome pageMinim;
     /** 0 = 卡片式，1 = 信息页式，2 = 极简模式。 */
     private int pageIndex;
 
@@ -117,54 +127,55 @@ public class HomeScreen extends FrameLayout {
         statusBar = bar;
         this.prefs = prefs;
 
-        /* ---- 极简页专用浅色壁纸：垫在最底层（顶栏之下）----
-         * 全局壁纸昼间默认是暗调「日落」，白卡压上去对比生硬；极简页按原型
-         * 单独画一张"晴空 + 远山"（夜间是深蓝夜空），只在本页显示。 */
-        minimPaper = new MinimPaperView(c);
-        minimPaper.setVisibility(GONE);
-        addView(minimPaper, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
-                Gravity.TOP, 0, 0, 0, 0));
-
         /* v2.2.0：顶栏由 Activity 挂到 stage 层（全页面常驻），这里不再 addView。 */
 
         /* ---- 页 0：信息页式导航区 + 三张卡（v2.3.0）---- */
         LinearLayout cards = Ui.row(c);
         travelCard = new TravelCard(c);
         musicCard = new MusicCard(c);
-        appCard = new AppCard(c, repo, prefs);
-        appCardRef = appCard;
+        tireCard = new TireCard(c);
 
         // 权重：音乐卡播放时最宽（原导航卡那套宽度动画原样移植过来）；
-        // 应用卡是横滑列表，窄一点也能滑。
-        cards.addView(travelCard, Ui.lp(0, LayoutParams.MATCH_PARENT, W_TRAVEL));
+        // 胎压卡四角要放得下，窄态也保底 1.10。
+        /* v1.0.6：左下天气卡改成固定宽度 = 导航卡宽度（NavInfoCard.CARD_W）。
+         * 原来它跟着权重在 302~367 之间伸缩，和固定 348 的导航卡对不齐；
+         * 现在天气卡定宽，伸缩全部交给音乐卡 / 胎压卡，两张卡的左右边缘逐像素对齐。 */
+        cards.addView(travelCard, Ui.lp(NavInfoCard.CARD_W, LayoutParams.MATCH_PARENT, 0f));
         cards.addView(musicCard, Ui.lpm(0, LayoutParams.MATCH_PARENT, W_MUSIC_ACTIVE, 18, 0, 0, 0));
-        cards.addView(appCard, Ui.lpm(0, LayoutParams.MATCH_PARENT, W_APP_ACTIVE, 18, 0, 0, 0));
+        cards.addView(tireCard, Ui.lpm(0, LayoutParams.MATCH_PARENT, W_TIRE_ACTIVE, 18, 0, 0, 0));
 
-        /* v2.3.0：主页 = 导航/巡航区（与信息页共用 NavZone，绝对坐标照搬）+ 底部三卡。
-         * 导航区先加（在下层），三卡后加（在上层），两者区域不重叠。 */
+        /* v1.0.5：页 0 = 竖向导航卡（NavPanels）+ 底部三卡。
+         * 导航层先加（在下层），三卡后加（在上层），两者区域不重叠。 */
         FrameLayout homeBox = new FrameLayout(c);
-        navZone = new NavZone(c);
-        homeBox.addView(navZone, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
+        pageNav = new NavPanels(c);
+        homeBox.addView(pageNav, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
                 Gravity.TOP, 0, 0, 0, 0));
         homeBox.addView(cards, Ui.flpm(LayoutParams.MATCH_PARENT, CARDS_HEIGHT, Gravity.BOTTOM,
                 MARGIN, 0, MARGIN, CARDS_BOTTOM));
         pageHome = homeBox;
 
-        /* ---- 页 1：信息页 ---- */
-        pageNav = new NavPanels(c);
+        /* v1.0.5：左上角保留天气/时钟兜底块，但锚点改到 Dock 上方的左下角，
+         * 固定不动 —— 用户取消了「导航开启就让位」的规则。 */
+        FrameLayout infoBox = new FrameLayout(c);
+        infoWeather = new WeatherClockBox(c);
+        infoWeather.setPosition(WEATHER_X, WEATHER_Y);
+        infoBox.addView(infoWeather, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
+                Gravity.TOP, 0, 0, 0, 0));
+        navZone = new NavZone(c);
+        infoBox.addView(navZone, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
+                Gravity.TOP, 0, 0, 0, 0));
+        pageInfo = infoBox;
 
-        /* ---- 页 2：极简模式（v1.9.0，对齐参考桌面三卡横排） ---- */
+        /* 页 2：极简模式（三张全高竖卡铺满整屏，昼夜纸底走 MinimSkin）。 */
         pageMinim = new MinimHome(c, repo, prefs);
 
         addView(pageHome, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
                 Gravity.TOP, 0, 0, 0, 0));
-        addView(pageNav, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
+        addView(pageInfo, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
                 Gravity.TOP, 0, 0, 0, 0));
-        /* v2.2.1：极简页回退到 v2.1.9 的满屏布局（四周 16px）。
-         * 这一页不挂顶栏（见 HomeActivity.updateTopbarTheme），三张竖卡不再为顶栏让位。 */
         addView(pageMinim, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
-                Gravity.TOP, 16, 16, 16, 16));
-        pageNav.setVisibility(INVISIBLE);
+                Gravity.TOP, 0, 0, 0, 0));
+        pageInfo.setVisibility(INVISIBLE);
         pageMinim.setVisibility(INVISIBLE);
         pageIndex = 0;
         statusBar.setClockVisible(true);
@@ -178,39 +189,6 @@ public class HomeScreen extends FrameLayout {
         pageNav.setListener(new NavPanels.Listener() {
             public void onOpenNav() {
                 l.onOpenNav();
-            }
-        });
-        pageMinim.setListener(new MinimHome.Listener() {
-            public void onOpenNav() {
-                l.onOpenNav();
-            }
-            public void onGoHome() {
-                l.onGoHome();
-            }
-            public void onGoCompany() {
-                l.onGoCompany();
-            }
-            public void onOpenApp(AppRepo.Entry e) {
-                l.onOpenApp(e.pkg, e.label);
-            }
-            public void onMusicToggle() {
-                l.onMusicToggle();
-            }
-            public void onMusicPrev() {
-                l.onMusicPrev();
-            }
-            public void onMusicNext() {
-                l.onMusicNext();
-            }
-            public void onWeatherRefresh() {
-                l.onWeatherRefresh();
-            }
-            public void onExitNav() {
-                l.onExitNav();
-            }
-            /** 极简卡里的品牌点击：同样走昼夜切换。 */
-            public void onBrandClick() {
-                l.onToggleDayNight();
             }
         });
         statusBar.setListener(new StatusBar.Listener() {
@@ -257,13 +235,47 @@ public class HomeScreen extends FrameLayout {
                 l.onMusicNext();
             }
         });
-        appCard.setListener(new AppCard.Listener() {
-            public void onAll() {
-                l.onOpenApps();
+        /* 页 2 极简页：三张竖卡共用 Activity 的一套回调。 */
+        pageMinim.setListener(new MinimHome.Listener() {
+            public void onOpenNav() {
+                l.onOpenNav();
             }
 
-            public void onApp(AppRepo.Entry e) {
+            public void onGoHome() {
+                l.onGoHome();
+            }
+
+            public void onGoCompany() {
+                l.onGoCompany();
+            }
+
+            public void onOpenApp(AppRepo.Entry e) {
                 l.onOpenApp(e.pkg, e.label);
+            }
+
+            public void onMusicToggle() {
+                l.onMusicToggle();
+            }
+
+            public void onMusicPrev() {
+                l.onMusicPrev();
+            }
+
+            public void onMusicNext() {
+                l.onMusicNext();
+            }
+
+            public void onWeatherRefresh() {
+                l.onWeatherRefresh();
+            }
+
+            public void onExitNav() {
+                l.onExitNav();
+            }
+
+            /** 极简卡左上角 NiSA = 昼夜切换（与顶栏昼/夜图标同一条路径）。 */
+            public void onBrandClick() {
+                l.onToggleDayNight();
             }
         });
     }
@@ -286,21 +298,44 @@ public class HomeScreen extends FrameLayout {
      */
     public void applyNavInfoSwitches() {
         if (prefs == null) return;
-        navZone.setUserEnabled(prefs.getNavInfoOn(0));       // 卡片主页
-        pageNav.setNavInfoEnabled(prefs.getNavInfoOn(1));    // 信息页
+        /* v1.0.5：版式互换后两个开关仍按「页」生效 —— 0 = 卡片主页，1 = 信息页。 */
+        pageNav.setNavInfoEnabled(prefs.getNavInfoOn(0));    // 卡片主页（导航卡）
+        navZone.setUserEnabled(prefs.getNavInfoOn(1));       // 信息页（NavZone）
     }
 
-    /** 常用应用改了之后重排首页应用卡（卡片主页 + 极简主页都要）。 */
+    /** v1.0.5：设置页改了「导航卡不透明度」，两页的导航卡一起重设底色。 */
+    public void applyNavAlpha() {
+        navZone.applyNavAlpha();
+        pageNav.applyNavAlpha();
+    }
+
+    /** 设置页改了「卡片不透明度」：极简页三张卡的卡底一起重设。 */
+    public void applyCardAlpha() {
+        if (pageMinim != null) pageMinim.applyCardAlpha();
+    }
+
+    /** 设置页改了「卡片底色」色板：极简页三张卡的卡底颜色一起重设。 */
+    public void applyCardBg() {
+        if (pageMinim != null) pageMinim.applyCardBg();
+    }
+
+    /**
+     * 常用应用改了之后重排首页应用卡。
+     *
+     * <p>v1.0.5：极简页的天气应用卡有自己的应用网格，由 AppRepo 变化驱动重建；
+     * 这里只补一条转发，卡片页/信息页仍无应用卡。
+     */
     public void refreshApps() {
-        if (appCardRef != null) appCardRef.refresh();
-        pageMinim.refreshApps();
+        if (pageMinim != null) pageMinim.refreshApps();
     }
 
-    /** 昼夜切换后重刷极简页（MinimSkin 色值在构造期读取，需要重建）。 */
+    /**
+     * 昼夜切换后重刷极简页（MinimSkin 色值在构造期读取，需要重建）。
+     *
+     * <p>v1.0.5：极简页恢复后重新有活干——三张竖卡按新主题整页重建。
+     */
     public void refreshMinimTheme() {
-        pageMinim.rebuild();
-        if (pageIndex == 2) pageMinim.onShown();
-        minimPaper.invalidate();
+        if (pageMinim != null) pageMinim.rebuild();
     }
 
     /** v2.3.0：宽度动画的判据从"导航中有内容"改成"有没有音乐在放"。
@@ -324,7 +359,7 @@ public class HomeScreen extends FrameLayout {
         musicWide = wide;
         musicCard.setCompact(!wide);
         setWeight(musicCard, wide ? W_MUSIC_ACTIVE : W_MUSIC_IDLE);
-        setWeight(appCard, wide ? W_APP_ACTIVE : W_APP_IDLE);
+        setWeight(tireCard, wide ? W_TIRE_ACTIVE : W_TIRE_IDLE);
     }
 
     private static void setWeight(View v, float w) {
@@ -339,9 +374,10 @@ public class HomeScreen extends FrameLayout {
      */
     public void updateClock(String hhmm, String dateOnly, String week) {
         statusBar.setClock(hhmm, dateOnly + " " + week);
-        /* v1.9.29：只更新当前可见页，隐藏页在切页时由 onPageChanged 的 refresh 补齐。 */
-        if (pageIndex == 1) pageNav.setClock(hhmm, week, dateOnly);
-        else if (pageIndex == 2) pageMinim.updateClock(hhmm, dateOnly, week);
+        /* v1.9.29：只更新当前可见页，隐藏页在切页时由 onPageChanged 的 refresh 补齐。
+         * v1.0.5：卡片主页已不再有天气/时钟槽位，只喂信息页那份兜底块。 */
+        infoWeather.setClock(hhmm, week, dateOnly);
+        if (pageIndex == 2) pageMinim.updateClock(hhmm, dateOnly, week);
     }
 
     /**
@@ -366,6 +402,8 @@ public class HomeScreen extends FrameLayout {
                 : (hub.guide.fresh() ? hub.guide.curSpeed : -1);
         statusBar.setSpeed(sp);
         statusBar.setGear(gear);
+        /* v1.0.3：卡片主页第三格胎压卡，跟着这个每秒周期一起刷（值没变不重绘）。 */
+        if (pageIndex == 0) tireCard.update(c);
         bindConn(hub);
     }
 
@@ -383,15 +421,16 @@ public class HomeScreen extends FrameLayout {
         statusBar.setToggle(StatusBar.TOGGLE_BLUETOOTH, c.bluetooth || btConnected);
     }
 
-    /** 出行卡 + 极简天气应用卡的天气（Dock 的音乐在 Activity 里，不在这里）。 */
+    /** 出行卡的天气（Dock 的音乐在 Activity 里，不在这里）。 */
     public void updateWeather(DataHub hub) {
-        /* v2.1.0：信息主页左上角的大时钟块换成天气（顶栏时间/日期保持原样）。 */
-        pageNav.setWeather(hub.weather);
+        /* v2.1.0：信息主页左上角的大时钟块换成天气（顶栏时间/日期保持原样）。
+         * v1.0.5：只剩信息页这一份，位置固定在左下角，不再按导航状态收放。 */
+        infoWeather.setWeather(hub.weather);
         if (pageIndex == 0) travelCard.update(hub);
         else if (pageIndex == 2) pageMinim.updateWeather(hub);
     }
 
-    /** 极简音乐卡（Activity 的 refresh 每秒驱动，与 Dock 同源数据）。 */
+    /** 卡片主页的音乐卡（Activity 的 refresh 每秒驱动，与 Dock 同源数据）。 */
     public void updateMusic(DataHub hub) {
         /* v2.3.0：卡片主页的音乐卡也在这里刷新（Dock 在主页已隐藏）。 */
         if (pageIndex == 0) {
@@ -415,14 +454,13 @@ public class HomeScreen extends FrameLayout {
     }
 
     public void updateNav(DataHub hub) {
-        /* v1.9.29：只刷新当前可见主页。原来三套主页的导航卡每秒全部更新，
-         * 两张 NavCard/MinimNavCard 每次还重建车道/路况 View，是导航卡顿的主因。
-         * v2.3.0：卡片主页改用与信息页同一个 NavZone。 */
+        /* v2.3.0：卡片主页改用与信息页同一个 NavZone。
+         * v1.0.5：两页版式互换 —— 页 0 现在是导航卡（NavPanels），页 1 是 NavZone。 */
         if (pageIndex == 0) {
-            navZone.updateNav(hub);
-        } else if (pageIndex == 1) {
             pageNav.updateNav(hub);
-        } else {
+        } else if (pageIndex == 1) {
+            navZone.updateNav(hub);
+        } else if (pageIndex == 2) {
             pageMinim.updateNav(hub);
         }
     }
@@ -437,11 +475,9 @@ public class HomeScreen extends FrameLayout {
     }
 
     /**
-     * 极简页是否正在"长按拾起某张卡"。
+     * 卡片页是否正在"长按拾起某张卡"。
      *
-     * 拾起之后横向拖动 = 换槽位，这时 Activity 的翻页手势必须让路：翻页阈值
-     * （10% 屏宽）比换卡阈值（56px）大，不让路的话一次横滑会"既翻页又换卡"
-     * （2026-10-16 在测试机上实测到，测试时误把音乐卡和天气卡换了位置）。
+     * <p>v1.0.5：会拾起卡片的只有极简页，所以只看极简页当前是否可见、是否拾起。
      */
     public boolean isPickingUpCard() {
         return pageIndex == 2 && pageMinim.isPickingUp();
@@ -451,14 +487,16 @@ public class HomeScreen extends FrameLayout {
      * v2.9.2：触点是否落在卡片页的应用条里、且该方向还能继续滑 app。
      * 翻页手势在 Activity 的 dispatchTouchEvent 里全屏监听，应用条横滑选 app
      * 会被它抢走翻页（用户实测"选 app 变翻页"）——让路判断见 {@link AppCard#canSwipeAppsAt}。
+     *
+     * <p>v1.0.3：购物车第三格换成胎压卡后，卡片主页已经没有应用条，恒返回 false。
      */
     public boolean canSwipeAppsAt(float rawX, int dir) {
-        return pageIndex == 0 && appCard.canSwipeAppsAt(rawX, dir);
+        return false;
     }
 
-    /** 页序：0 卡片式（导航区+三卡）/ 1 信息页式 / 2 极简模式。 */
+    /** 页序：0 卡片式（导航卡+三卡）/ 1 信息页式（NavZone 导航区）/ 2 极简模式。 */
     private View pageAt(int i) {
-        return i == 2 ? pageMinim : i == 1 ? pageNav : pageHome;
+        return i == 2 ? pageMinim : (i == 1 ? pageInfo : pageHome);
     }
 
     /** 切到指定页（0..2）。v1.9.29 起为**即时切换**，不再做交叉淡入淡出。 */
@@ -483,16 +521,11 @@ public class HomeScreen extends FrameLayout {
         }
         pageIndex = index;
 
-        /* v2.2.0：顶栏常驻所有页面。极简页浅色纸底的深浅切换由 Activity 在
-         * showPage/onPageChanged 里调 statusBar.setLightMode()。 */
-        minimPaper.setVisibility(index == 2 ? VISIBLE : GONE);
-        minimPaper.setAlpha(1f);
+        /* v1.0.5：极简页在 INVISIBLE 期间不重建应用网格，切回来时补一次。 */
+        if (index == 2) pageMinim.onShown();
 
         /* v2.0.0：用户要求信息主页的顶栏也和卡片主页一致，时间不再隐藏。 */
         statusBar.setClockVisible(true);
-
-        /* 极简页的应用网格在页面不可见时不会重建，显示时补一次。 */
-        if (index == 2) pageMinim.onShown();
 
         if (listener != null && changed) listener.onPageChanged(pageIndex);
     }

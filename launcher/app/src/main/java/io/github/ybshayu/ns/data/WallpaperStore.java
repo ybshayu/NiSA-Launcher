@@ -37,10 +37,67 @@ public final class WallpaperStore {
     private static final String DIR_NAME = "wallpapers";
     private static final int BUF = 65536;
 
-    /** v1.0.3：动态壁纸（MP4）单个文件上限。车机内置存储通常只有几百 MB。 */
+    /** v1.0.3：动态壁纸单个文件上限。车机内置存储通常只有几百 MB。 */
     public static final long MAX_VIDEO_BYTES = 150L * 1024 * 1024;
     /** 硬解上限：超过 1080p 的片子在这颗芯片上基本解不动，导入时就拒掉。 */
     private static final int MAX_VIDEO_W = 1920, MAX_VIDEO_H = 1080;
+
+    /** 动态壁纸接受的容器扩展名（H.264/AVC 编码；编码判据见 {@link #probeVideo}）。 */
+    private static final java.util.Set<String> VIDEO_EXTS = new java.util.HashSet<>(
+            java.util.Arrays.asList("mp4", "m4v", "mkv", "avi", "rmvb", "flv",
+                    "3gp", "3g2", "mov", "webm", "mpg", "mpeg", "ts", "m2ts", "mts"));
+
+    /** 文件名是否属于动态壁纸接受的视频容器。 */
+    public static boolean isVideoFileExt(String name) {
+        if (name == null) return false;
+        int dot = name.lastIndexOf('.');
+        if (dot < 0) return false;
+        String ext = name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+        return VIDEO_EXTS.contains(ext);
+    }
+
+    /** 静态图片扩展名（实况图 JPG 等，用于在动态入口里识别伴生配对）。 */
+    private static final java.util.Set<String> IMAGE_EXTS = new java.util.HashSet<>(
+            java.util.Arrays.asList("jpg", "jpeg", "png", "bmp", "webp"));
+
+    /** 文件名是否属于静态图片。 */
+    public static boolean isImageFileExt(String name) {
+        if (name == null) return false;
+        int dot = name.lastIndexOf('.');
+        if (dot < 0) return false;
+        String ext = name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+        return IMAGE_EXTS.contains(ext);
+    }
+
+    /**
+     * 实况图配套动态文件：与图片同目录、同文件名前缀的视频容器（如 IMG_1234.JPG 配 IMG_1234.MOV）。
+     * 找不到返回 null。
+     */
+    public static File findLivePhotoCompanion(File img) {
+        if (img == null || !img.isFile()) return null;
+        String n = img.getName();
+        int dot = n.lastIndexOf('.');
+        if (dot < 0) return null;
+        String stem = n.substring(0, dot);
+        File dir = img.getParentFile();
+        if (dir == null || !dir.isDirectory()) return null;
+        File[] fs;
+        try {
+            fs = dir.listFiles();
+        } catch (Throwable t) {
+            return null;
+        }
+        if (fs == null) return null;
+        for (File f : fs) {
+            if (!f.isFile() || f.equals(img)) continue;
+            int d2 = f.getName().lastIndexOf('.');
+            if (d2 < 0) continue;
+            String st2 = f.getName().substring(0, d2);
+            if (!stem.equalsIgnoreCase(st2)) continue;
+            if (isVideoFileExt(f.getName())) return f;
+        }
+        return null;
+    }
 
     /** Wallpaper images currently held by the launcher. */
     public static File dir(Context c) {
@@ -258,15 +315,19 @@ public final class WallpaperStore {
      * 动态壁纸能不能用。返回 null 表示合格；否则返回**给用户看的原因**。
      *
      * <p>拦截项与理由（都写在用户点了之后弹出的提示里，不静默失败）：
-     * 编码只收 H.264 —— 这台 i.MX6 的硬解只保证 AVC，其它编码要靠软解，1080p 会卡死；
-     * 分辨率收到 1080p、体积收到 150MB 是同一套考虑（解码 + 内置存储）。
+     * 容器收 MP4/MKV/AVI/RMVB/FLV 等常见格式；编码只收 H.264 —— 这台 i.MX6 的硬解
+     * 只保证 AVC，其它编码要靠软解，1080p 会卡死；分辨率收到 1080p、体积收到 150MB
+     * 是同一套考虑（解码 + 内置存储）。
+     *
+     * <p>个别老容器 MediaExtractor 解析不出任何轨（trackCount 为 0）：这里不据此误杀，
+     * 留到播放端 prepareAsync 判断；真解不了会由壁纸层自动退回静态壁纸。
      */
     public static String probeVideo(String src) {
         if (src == null || src.length() == 0) return "没有选中文件";
         try {
             File f = new File(src);
             if (!f.isFile()) return "文件不存在（U 盘被拔掉？）";
-            if (!src.toLowerCase().endsWith(".mp4")) return "只支持 MP4 文件";
+            if (!isVideoFileExt(src)) return "不支持的视频格式，常见：MP4/MKV/AVI/RMVB/FLV";
             if (f.length() <= 0) return "文件是空的";
             if (f.length() > MAX_VIDEO_BYTES) {
                 return "文件 " + (f.length() / (1024 * 1024)) + "MB，超过 150MB 上限，请压缩后再导入";
@@ -274,9 +335,10 @@ public final class WallpaperStore {
             android.media.MediaExtractor ex = new android.media.MediaExtractor();
             try {
                 ex.setDataSource(src);
+                int trackCount = ex.getTrackCount();
                 String mime = null;
                 int w = 0, h = 0;
-                for (int i = 0; i < ex.getTrackCount(); i++) {
+                for (int i = 0; i < trackCount; i++) {
                     android.media.MediaFormat mf = ex.getTrackFormat(i);
                     String m = mf.getString(android.media.MediaFormat.KEY_MIME);
                     if (m != null && m.startsWith("video/")) {
@@ -290,12 +352,16 @@ public final class WallpaperStore {
                         break;
                     }
                 }
-                if (mime == null) return "文件里没有视频轨";
-                if (!"video/avc".equals(mime)) {
-                    return "编码是 " + mime + "，车机只支持 H.264（AVC）的 MP4";
-                }
-                if (w > MAX_VIDEO_W || h > MAX_VIDEO_H) {
-                    return "分辨率 " + w + "×" + h + " 超过 1080p，车机解不动";
+                /* 提取器能列出轨、却一条视频轨都没有 → 才是真的缺视频轨。 */
+                if (trackCount > 0 && mime == null) return "文件里没有视频轨";
+                if (mime != null) {
+                    if (!"video/avc".equals(mime)) {
+                        return "编码是 " + mime + "，车机只支持 H.264（AVC）";
+                    }
+                    if (w > 0 && h > 0
+                            && (long) w * h > (long) MAX_VIDEO_W * MAX_VIDEO_H) {
+                        return "分辨率 " + w + "×" + h + " 超过 1080p，车机解不动";
+                    }
                 }
                 return null;
             } finally {
@@ -359,7 +425,7 @@ public final class WallpaperStore {
         }
         if (fs == null) return out;
         for (File f : fs) {
-            if (f.isFile() && f.getName().toLowerCase().endsWith(".mp4")) out.add(f);
+            if (f.isFile() && isVideoFileExt(f.getName())) out.add(f);
         }
         java.util.Collections.sort(out, new java.util.Comparator<File>() {
             public int compare(File a, File b) {

@@ -147,6 +147,74 @@ public final class MinimSkin {
         v.invalidate();
     }
 
+    /* ---------- 卡片不透明度（跟随设置页「卡片不透明度」滑块） ---------- */
+
+    /**
+     * 把三张卡的<b>卡底</b>按 {@link io.github.ybshayu.ns.ui.Palette#cardPct()} 缩放，
+     * 卡内文字 / 图标 / 玻璃小层保持原样。
+     *
+     * <p>为什么不整体 {@code view.setAlpha}：那样文字和车模会一起变淡，
+     * 车机上看导航大字就糊了；这里只压背景 Drawable 的 alpha，壁纸透上来，
+     * 内容仍然是实心的。
+     *
+     * <p>与卡片页/信息页共用同一个 pref（Palette.cardPct），100 = 设计原样。
+     */
+    public static void applyCardBgAlpha(android.view.View v) {
+        android.graphics.drawable.Drawable d = v.getBackground();
+        if (d == null) return;
+        int pct = io.github.ybshayu.ns.ui.Palette.cardPct();
+        d.mutate().setAlpha(pct >= 100 ? 255 : Math.max(1, Math.round(255 * pct / 100f)));
+        v.invalidate();
+    }
+
+    /* ---------- 卡底颜色（跟随设置页「卡片底色」色板） ---------- */
+
+    /** 把颜色按系数缩放 RGB（alpha 不变），用于从用户选的卡底派生上下两档渐变。 */
+    private static int shade(int color, float f) {
+        int a = (color >>> 24) & 0xFF;
+        int r = Math.min(255, Math.round(((color >> 16) & 0xFF) * f));
+        int g = Math.min(255, Math.round(((color >> 8) & 0xFF) * f));
+        int b = Math.min(255, Math.round((color & 0xFF) * f));
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    /**
+     * 三张卡的卡底（v1.0.5：跟随设置页「卡片底色」）。
+     *
+     * <p>色板里 {@code 卡片底色 昼/夜} 选过就按它派生一条竖向渐变
+     * （顶端略暗、底端略亮，保持原来那种"卡面有光"的层次）；没选（= 0）就回到
+     * 各自的<b>设计原色</b>，并补回昼间那层雾灰染色（乘 {@link #tintCardBg}）。
+     *
+     * <p>为什么在这里清 colorFilter：色板从"自定义 → 恢复默认"来回切时，
+     * 旧染色会残留在 Drawable 上，导致默认色被乘两遍。
+     *
+     * <p>同时把「卡片不透明度」一起重打，调用点只需要一个。
+     */
+    public static void applyCardBg(android.view.View v,
+                                   int dayTop, int dayBottom, int nightTop, int nightBottom) {
+        android.graphics.drawable.Drawable d = v.getBackground();
+        boolean custom = io.github.ybshayu.ns.ui.Palette.cardBaseColor() != 0;
+        if (d instanceof android.graphics.drawable.GradientDrawable) {
+            android.graphics.drawable.GradientDrawable g =
+                    (android.graphics.drawable.GradientDrawable) d.mutate();
+            if (custom) {
+                int base = io.github.ybshayu.ns.ui.Palette.cardBaseColor();
+                g.setColors(new int[]{
+                        shade(base, night() ? 0.86f : 0.93f),
+                        shade(base, night() ? 1.14f : 1.04f)});
+                g.setColorFilter(null);
+            } else {
+                g.setColors(new int[]{
+                        night() ? nightTop : dayTop,
+                        night() ? nightBottom : dayBottom});
+                g.setColorFilter(null);
+                tintCardBg(v);   /* 昼间雾灰（夜间直接返回） */
+            }
+        }
+        applyCardBgAlpha(v);
+        v.invalidate();
+    }
+
     /** 把手胶囊。 */
     public static int pill() {
         return night() ? 0x8CDCE4F0 : 0xC4DDE4ED;

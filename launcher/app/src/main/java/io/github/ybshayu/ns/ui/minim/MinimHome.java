@@ -478,4 +478,18 @@ public class MinimHome extends FrameLayout {
     public void refreshApps() {
         appCard.refresh();
     }
+
+    /** 设置页「卡片不透明度」变了：三张卡的卡底一起重设（卡内内容不跟着变淡）。 */
+    public void applyCardAlpha() {
+        for (int i = 0; i < 3; i++) {
+            if (cardViews[i] != null) MinimSkin.applyCardBgAlpha(cardViews[i]);
+        }
+    }
+
+    /** 设置页「卡片底色」变了：三张卡的卡底颜色一起重设（色板 + 不透明度一并重打）。 */
+    public void applyCardBg() {
+        navCard.applyCardBg();
+        musicCard.applyCardBg();
+        appCard.applyCardBg();
+    }
 }

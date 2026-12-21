@@ -8,6 +8,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import io.github.ybshayu.ns.data.DataHub;
+import io.github.ybshayu.ns.data.Heading;
 import io.github.ybshayu.ns.ui.IconPaths;
 import io.github.ybshayu.ns.ui.IconView;
 import io.github.ybshayu.ns.ui.Palette;
@@ -38,6 +39,9 @@ public class TravelCard extends FrameLayout {
     private final TextView cond;
     private final TextView detail;
     private final TextView weatherHint;
+    private final CompassView compass;
+    private final TextView dirTxt;
+    private final TextView degTxt;
 
     private Listener listener;
 
@@ -51,7 +55,8 @@ public class TravelCard extends FrameLayout {
 
         /* v2.0.0：按用户要求去掉“出行”标题行，城市改到顶栏显示，卡片高度同步收缩。 */
 
-        /* 天气区（占满中间，垂直居中）：图标 + 大温度 + 天气/风 */
+        /* 天气区：图标 + 大温度 + 天气状况（同一行）；风/温度区间/更新时间单独放在下一行，左对齐 */
+        LinearLayout weatherCol = Ui.col(c);
         weatherBox = Ui.row(c);
         weatherBox.setGravity(Gravity.CENTER_VERTICAL);
         weatherIcon = Ui.icon(c, IconPaths.W_CLOUD, 40, Palette.TX);
@@ -61,18 +66,32 @@ public class TravelCard extends FrameLayout {
         weatherBox.addView(temp, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
                 0, 12, 0, 0, 0));
 
-        LinearLayout wt = Ui.col(c);
-        wt.setGravity(Gravity.CENTER_VERTICAL);
         cond = Ui.text(c, "", 15, Palette.TX, true);
-        wt.addView(cond);
-        detail = Ui.text(c, "", 11, Palette.TX, false);
-        detail.setAlpha(0.55f);
+        weatherBox.addView(cond, Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, 12, 0, 0, 0));
+
+        detail = Ui.text(c, "", 13, Palette.TX, false);
         detail.setSingleLine(true);
         detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        wt.addView(detail, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 3, 0, 0));
-        weatherBox.addView(wt, Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, 12, 0, 0, 0));
 
-        col.addView(weatherBox, Ui.lpm(LayoutParams.MATCH_PARENT, 0, 1f, 0, 2, 0, 0));
+        weatherCol.addView(weatherBox, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 2, 0, 0));
+        weatherCol.addView(detail, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 4, 0, 0));
+
+        /* 行驶方位：指南针表盘 + 方向/度数文字 */
+        LinearLayout compassBlock = Ui.row(c);
+        compassBlock.setGravity(Gravity.CENTER_VERTICAL);
+        compass = new CompassView(c);
+        LinearLayout cmpText = Ui.col(c);
+        dirTxt = Ui.text(c, "", 17, Palette.TX, true);
+        degTxt = Ui.text(c, "", 12, Palette.TX2, false);
+        cmpText.addView(dirTxt, Ui.lp(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        cmpText.addView(degTxt, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 3, 0, 0));
+        compassBlock.addView(compass, Ui.lp(84, 84));
+        compassBlock.addView(cmpText, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 10, 0, 0, 0));
+
+        LinearLayout middle = Ui.row(c);
+        middle.addView(weatherCol, Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, 0, 0, 0, 0));
+        middle.addView(compassBlock, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 12, 0, 0, 0));
+        col.addView(middle, Ui.lpm(LayoutParams.MATCH_PARENT, 0, 1f, 0, 0, 0, 0));
 
         /* 没有天气时的提示（整块可点，点了立即重取） */
         weatherHint = Ui.text(c, "", 12, Palette.TX, false);
@@ -124,6 +143,7 @@ public class TravelCard extends FrameLayout {
 
     /** 按 DataHub 快照刷新；没有可用数据时退化成提示。 */
     public void update(DataHub hub) {
+        refreshCompass(hub);
         DataHub.Weather w = hub.weather;
         if (w.usable()) {
             weatherBox.setVisibility(VISIBLE);
@@ -166,5 +186,21 @@ public class TravelCard extends FrameLayout {
     private static String updateTime(String reportTime) {
         if (reportTime == null || reportTime.length() < 16) return "";
         return reportTime.substring(11, 16) + " 更新";
+    }
+
+    /** 刷新行驶方位：优先 GPS 航向，回落高德 CAR_DIRECTION。 */
+    private void refreshCompass(DataHub hub) {
+        float bearing = Heading.bearing();
+        if (bearing < 0f && hub.guide.direction >= 0) bearing = hub.guide.direction;
+        compass.setDeg(bearing);
+        if (bearing >= 0f) {
+            String[] dirs = {"北", "东北", "东", "东南", "南", "西南", "西", "西北"};
+            int idx = Math.round(bearing / 45f) % 8;
+            Ui.setText(dirTxt, dirs[idx]);
+            Ui.setText(degTxt, Math.round(bearing) + "°");
+        } else {
+            Ui.setText(dirTxt, "—");
+            Ui.setText(degTxt, "");
+        }
     }
 }

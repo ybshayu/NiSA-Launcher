@@ -44,7 +44,7 @@ public class ANaviReceiver extends BroadcastReceiver {
     // guessed field names - the 60073 "dir" semantics are STILL unproven and
     // the 13012 disabled-frame shape is unknown, so both payloads land in the
     // log (throttled) for debugging.
-    private long lastTlRawAt, lastLaneRawAt;
+    private long lastTlRawAt, lastLaneRawAt, lastUnknownRawAt;
 
     public ANaviReceiver(DataHub hub) {
         this.hub = hub;
@@ -150,24 +150,37 @@ public class ANaviReceiver extends BroadcastReceiver {
             hub.updateCruiseRoad(intent.getStringExtra("curRoadName"));
         } else if (keyType == KEY_AMAP_STATE) {
             hub.updateAmapState(intExtra(intent, "EXTRA_STATE", -1));
+        } else {
+            /* 未识别 KEY_TYPE：节流落盘原始载荷。巡航态若把红绿灯读秒放到别的键
+             * 下发，这里能在飞行日志里抓到键名与字段，再做精确对接。 */
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - lastUnknownRawAt > 5000) {
+                lastUnknownRawAt = now;
+                hub.logPublic("ANAVI", "未识别 KEY_TYPE=" + keyType + " " + dumpExtras(intent));
+            }
         }
     }
 
     // ---------------------------------------------------------------- extras
 
-    /** v3.3.3: extras arrive as int, string or float depending on the build. */
+    /**
+     * v3.3.3: extras arrive as int, string or float depending on the build.
+     *
+     * <p>修复：原实现先调 getIntExtra，而它对非整型 extra 不抛异常、直接回默认值，
+     * 导致下面的字符串兜底永远跑不到（死代码），字符串/浮点下发的秒数被读成 0。
+     * 这里直接读 Bundle 里的对象，按 Number → String 顺序容错解析。
+     */
     private static int intExtra(Intent it, String key, int def) {
         try {
-            return it.getIntExtra(key, def);
-        } catch (Throwable t) {
-            return numExtra(it, key, def);
-        }
-    }
-
-    private static int numExtra(Intent it, String key, int def) {
-        try {
-            String s = it.getStringExtra(key);
-            if (s != null) return (int) Float.parseFloat(s.trim());
+            android.os.Bundle b = it.getExtras();
+            if (b != null) {
+                Object o = b.get(key);
+                if (o instanceof Number) return ((Number) o).intValue();
+                if (o instanceof String) {
+                    String s = ((String) o).trim();
+                    if (s.length() > 0) return (int) Float.parseFloat(s);
+                }
+            }
         } catch (Throwable ignored) {
         }
         return def;

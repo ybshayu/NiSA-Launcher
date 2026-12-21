@@ -54,7 +54,8 @@ public class DockBar extends FrameLayout {
 
     public DockBar(Context c) {
         super(c);
-        setBackground(Ui.glass(20f, Palette.DOCK_BG, Palette.CARD_BD));
+        /* 与普通卡片共用一套底色（跟随「卡片不透明度」滑块）。 */
+        setBackground(Ui.glass(20f, Palette.card(), Palette.CARD_BD));
         setPadding(16, 0, 16, 0);
 
         LinearLayout row = Ui.row(c);
@@ -177,6 +178,11 @@ public class DockBar extends FrameLayout {
 
     public void setListener(Listener l) {
         listener = l;
+    }
+
+    /** 卡片不透明度 / 卡片底色变了，重打 Dock 玻璃底（与普通卡片共用一套）。 */
+    public void applyCardAlpha() {
+        setBackground(Ui.glass(20f, Palette.card(), Palette.CARD_BD));
     }
 
     /** v2.2.0：页面高亮已搬到顶栏，DockBar 不再维护 activeIndex。 */

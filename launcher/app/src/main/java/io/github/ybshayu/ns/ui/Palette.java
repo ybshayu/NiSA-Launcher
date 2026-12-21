@@ -125,11 +125,75 @@ public final class Palette {
         return c == 0 ? TX : c;
     }
 
-    /** 卡片玻璃底色：只替换 RGB，保留 v5 原本的 alpha。 */
-    public static int card() {
+    /** 卡片玻璃底色（未叠加不透明度）：只替换 RGB，保留 v5 原本的 alpha。 */
+    private static int baseCard() {
         int c = USER[night() ? SLOT_CARD_NIGHT : SLOT_CARD_DAY];
         if (c == 0) return CARD_BG;
         return (c & 0x00FFFFFF) | (CARD_BG & 0xFF000000);
+    }
+
+    /**
+     * 「卡片底色」色板的用户选择（昼/夜随当前模式），0 = 没选过（用设计默认）。
+     *
+     * <p>v1.0.5：极简页三张卡也吃这个色板，需要能读到"选没选"的原始值，
+     * 不能只拿 {@link #baseCard()}（那里已经把 0 兜成 CARD_BG 了）。
+     */
+    public static int cardBaseColor() {
+        return USER[night() ? SLOT_CARD_NIGHT : SLOT_CARD_DAY];
+    }
+
+    /* ---------- 普通卡片不透明度（天气 / 音乐 / 胎压 / Dock 等） ----------
+     * 与导航卡不透明度互不影响；100 = 设计原样（默认），越小越透。 */
+
+    private static int cardPct = 100;
+
+    public static void setCardPct(int pct) {
+        cardPct = pct < 10 ? 10 : (pct > 100 ? 100 : pct);
+    }
+
+    public static int cardPct() {
+        return cardPct;
+    }
+
+    /** 按普通卡片不透明度缩放一个颜色自带的 alpha（RGB 不动）。 */
+    public static int cardAlpha(int color) {
+        if (cardPct >= 100) return color;
+        int a = (color >>> 24) & 0xFF;
+        int scaled = Math.round(a * cardPct / 100f);
+        return (color & 0x00FFFFFF) | (scaled << 24);
+    }
+
+    /** 普通卡片玻璃底（跟随普通卡片不透明度）。 */
+    public static int card() {
+        return cardAlpha(baseCard());
+    }
+
+    /* ---------- 导航卡不透明度（v1.0.5，用户 2026-12-17 要求） ----------
+     * 只作用于「导航模块」的卡片底：信息页整张导航卡 + 卡片页的红绿灯卡 / 车速卡 / 车道卡。
+     * 天气卡、音乐卡、胎压卡、Dock 一律不动 —— those 仍走 card()。
+     * 100 = 设计原样（默认），越小越透，壁纸透出来。 */
+
+    private static int navCardPct = 100;
+
+    public static void setNavCardPct(int pct) {
+        navCardPct = pct < 10 ? 10 : (pct > 100 ? 100 : pct);
+    }
+
+    public static int navCardPct() {
+        return navCardPct;
+    }
+
+    /** 按导航卡不透明度缩放一个颜色自带的 alpha（RGB 不动）。 */
+    public static int navAlpha(int color) {
+        if (navCardPct >= 100) return color;
+        int a = (color >>> 24) & 0xFF;
+        int scaled = Math.round(a * navCardPct / 100f);
+        return (color & 0x00FFFFFF) | (scaled << 24);
+    }
+
+    /** 卡片页导航块的玻璃底（跟随导航卡不透明度）。 */
+    public static int navCard() {
+        return navAlpha(baseCard());
     }
 
     /** 普通车道箭头色。 */

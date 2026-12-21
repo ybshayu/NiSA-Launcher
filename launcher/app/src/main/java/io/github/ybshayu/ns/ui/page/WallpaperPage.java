@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.LruCache;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -69,6 +70,8 @@ public class WallpaperPage extends Page {
     private final LinearLayout nightThumbs;
     private final LinearLayout mineGrid;
     private final LinearLayout modeRow;
+    private final LinearLayout rightBtns;
+    private final TextView entryLabel;
     private final TextView daySlotName, nightSlotName;
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -124,9 +127,20 @@ public class WallpaperPage extends Page {
         LinearLayout mc = Ui.col(c);
         mp.addView(mc, new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        mc.addView(panelTitle(c, "壁纸模式"));
+        LinearLayout modeArea = Ui.row(c);
+        modeArea.setGravity(Gravity.TOP);
+        LinearLayout leftCol = Ui.col(c);
+        leftCol.addView(panelTitle(c, "壁纸模式"));
         modeRow = Ui.row(c);
-        mc.addView(modeRow, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
+        leftCol.addView(modeRow, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
+        LinearLayout rightCol = Ui.col(c);
+        entryLabel = panelTitle(c, "添加壁纸入口");
+        rightCol.addView(entryLabel);
+        rightBtns = Ui.row(c);
+        rightCol.addView(rightBtns, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
+        modeArea.addView(leftCol);
+        modeArea.addView(rightCol, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 22, 0, 0, 0));
+        mc.addView(modeArea, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, 0, 0));
         slots.addView(mp, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         /* ---- 昼间槽 ---- */
@@ -173,16 +187,8 @@ public class WallpaperPage extends Page {
 
         LinearLayout vHead = Ui.row(c);
         vHead.setGravity(Gravity.CENTER_VERTICAL);
-        vHead.addView(panelTitle(c, "动态壁纸（MP4）"));
-        vHead.addView(Ui.spacer(c));
-        videoState = Ui.text(c, "", 11, Palette.TX, false);
-        videoState.setAlpha(0.5f);
-        vHead.addView(videoState, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, 10, 0));
-        vc.addView(vHead, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-
-        LinearLayout vOps = Ui.row(c);
-        vOps.setGravity(Gravity.CENTER_VERTICAL);
-        TextView pickVideo = Ui.text(c, "选择 MP4 视频", 13, Palette.TX, true);
+        vHead.addView(panelTitle(c, "动态壁纸"));
+        TextView pickVideo = Ui.text(c, "添加视频", 13, Palette.TX, true);
         pickVideo.setBackground(Ui.glass(11f, 0x1AFFFFFF, 0x33FFFFFF));
         pickVideo.setPadding(15, 8, 15, 8);
         pickVideo.setOnClickListener(new OnClickListener() {
@@ -190,7 +196,13 @@ public class WallpaperPage extends Page {
                 showVideoPicker();
             }
         });
-        vOps.addView(pickVideo);
+        vHead.addView(pickVideo, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, 0f, 12, 0, 0, 0));
+        vHead.addView(Ui.spacer(c));
+        videoState = Ui.text(c, "", 11, Palette.TX, false);
+        videoState.setAlpha(0.5f);
+        vHead.addView(videoState, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 0, 10, 0));
         videoOffBtn = Ui.text(c, "停用", 13, Palette.TX, false);
         videoOffBtn.setBackground(Ui.glass(11f, 0x14FFFFFF, 0x26FFFFFF));
         videoOffBtn.setPadding(15, 8, 15, 8);
@@ -204,14 +216,17 @@ public class WallpaperPage extends Page {
                 }
             }
         });
-        vOps.addView(videoOffBtn, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 10, 0, 0, 0));
-        vc.addView(vOps, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
+        vHead.addView(videoOffBtn, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 0, 0, 0));
+        vc.addView(vHead, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        /* 已导入的视频：点一下就切过去（不用再插一次 U 盘） */
-        videoLib = Ui.row(c);
+        /* 已导入的视频：点一下就切过去（不用再插一次 U 盘）。
+         * 纵向 4 列换行网格，复用页面竖向滚动，条数不再被单行/6 条限制。 */
+        videoLib = Ui.col(c);
         vc.addView(videoLib, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
 
-        TextView vHint = Ui.text(c, "只收 H.264（AVC）编码的 MP4，1080p 以内、单个 ≤150MB；"
+        TextView vHint = Ui.text(c, "只收 H.264（AVC）编码，支持 MP4/MKV/AVI/RMVB/FLV 等，1080p 以内、单个 ≤150MB；"
+                + "支持实况图（JPG + 同目录配套动态文件）。"
                 + "导入后复制到车机存储，拔 U 盘不影响。声音不播放。"
                 + "点视频卡即切换；长按视频卡可删除。", 11, Palette.TX, false);
         vHint.setAlpha(0.45f);
@@ -225,12 +240,11 @@ public class WallpaperPage extends Page {
         LinearLayout ic = Ui.col(c);
         ip.addView(ic, new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        /* v2.7.2：「＋ 添加」从面板末尾提到标题行右侧 —— 原来要滚到「我的图片」最底部才看得到。 */
+        /* v2.7.2：「＋ 添加」从面板末尾提到标题行；v1.0.4：胶囊放到标题左侧一组（不再靠右）。 */
         LinearLayout mineHead = Ui.row(c);
         mineHead.setGravity(Gravity.CENTER_VERTICAL);
-        mineHead.addView(panelTitle(c, "我的图片"));
-        mineHead.addView(Ui.spacer(c));
-        TextView add = Ui.text(c, "＋ 添加壁纸", 13, Palette.TX, true);
+        mineHead.addView(panelTitle(c, "静态壁纸"));
+        TextView add = Ui.text(c, "添加壁纸", 13, Palette.TX, true);
         add.setBackground(Ui.glass(11f, 0x1AFFFFFF, 0x33FFFFFF));
         add.setPadding(15, 8, 15, 8);
         add.setOnClickListener(new OnClickListener() {
@@ -238,7 +252,8 @@ public class WallpaperPage extends Page {
                 showPicker();
             }
         });
-        mineHead.addView(add);
+        mineHead.addView(add, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, 0f, 12, 0, 0, 0));
         ic.addView(mineHead, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         mineGrid = Ui.col(c);
@@ -297,6 +312,25 @@ public class WallpaperPage extends Page {
     /** v2.4.5：调试用 —— 直接打开文件选择器（手机上 adb 点击被系统拦，用它截图核对布局）。 */
     public void openPickerForDebug() {
         showPicker();
+    }
+
+    /** 调试用 —— 直接导入指定路径视频（adb 点击被拦时绕过选择器）。 */
+    public void debugImportVideo(String src) {
+        if (src != null && src.length() > 0) applyVideo(src);
+    }
+
+    /** 调试用 —— 删除当前已导入的视频并退回静态壁纸（绕过被拦的点击）。 */
+    public void debugDeleteCurrentVideo() {
+        if (prefs == null) return;
+        String p = prefs.getVideoWallpaper();
+        if (p != null && p.length() > 0) deleteVideo(p);
+    }
+
+    /** 调试用 —— 直接弹出视频删除确认框（核对弹窗布局）。 */
+    public void debugOpenVideoDelete() {
+        if (prefs == null) return;
+        java.util.List<File> vids = WallpaperStore.listVideos(getContext());
+        if (!vids.isEmpty()) confirmDeleteVideo(vids.get(1 % vids.size()));
     }
 
     /** 离开页面时收起浮层（删除确认 / 文件选择器）。 */
@@ -361,6 +395,29 @@ public class WallpaperPage extends Page {
                     0, i == 0 ? 0 : 10, 0, 0, 0));
         }
 
+        /* 快捷添加：静态 / 动态（胶囊与左侧模式胶囊同尺寸、同风格，分栏对齐） */
+        rightBtns.removeAllViews();
+        TextView addStatic = Ui.text(c, "添加静态壁纸", 14, Palette.TX, false);
+        addStatic.setBackground(Ui.glass(13f, Palette.CHIP_BG, Palette.CHIP_BD));
+        addStatic.setPadding(20, 11, 20, 11);
+        addStatic.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                showPicker();
+            }
+        });
+        TextView addDynamic = Ui.text(c, "添加动态壁纸", 14, Palette.TX, false);
+        addDynamic.setBackground(Ui.glass(13f, Palette.CHIP_BG, Palette.CHIP_BD));
+        addDynamic.setPadding(20, 11, 20, 11);
+        addDynamic.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                showVideoPicker();
+            }
+        });
+        rightBtns.addView(addStatic, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 0, 12, 0));
+        rightBtns.addView(addDynamic, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 0, 0, 0));
+
         daySlotName.setText(slotLabel(false));
         nightSlotName.setText(slotLabel(true));
 
@@ -386,48 +443,59 @@ public class WallpaperPage extends Page {
         }
         videoOffBtn.setVisibility(on ? View.VISIBLE : View.GONE);
 
-        /* 已导入视频列表：点一下直接切过去 */
+        /* 已导入视频列表：点一下直接切过去；纵向 4 列换行，全部渲染 */
         videoLib.removeAllViews();
         java.util.List<File> vids = WallpaperStore.listVideos(getContext());
         if (vids.isEmpty()) return;
         Context c = getContext();
-        for (int i = 0; i < vids.size() && i < 6; i++) {
-            final File f = vids.get(i);
-            boolean cur = on && f.getAbsolutePath().equals(path);
-            FrameLayout box = Ui.frame(c);
-            box.setBackground(Ui.glass(12f, cur ? 0x3D4DA3FF : 0x14FFFFFF,
-                    cur ? Palette.ACC : 0x1FFFFFFF));
-            LinearLayout col = Ui.col(c);
-            col.setGravity(Gravity.CENTER);
-            box.addView(col, new FrameLayout.LayoutParams(
-                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-            col.addView(Ui.icon(c, IconPaths.PLAY, 22, Palette.TX),
-                    Ui.lpm(22, 22, 0, 0, 8, 0, 0));
-            TextView nm = Ui.text(c, f.getName(), 10, Palette.TX, false);
-            nm.setSingleLine(true);
-            nm.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-            nm.setGravity(Gravity.CENTER);
-            nm.setAlpha(cur ? 1f : 0.7f);
-            col.addView(nm, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 4, 6, 4, 4));
-            box.setOnClickListener(new OnClickListener() {
-                public void onClick(View v) {
-                    prefs.setVideoWallpaper(f.getAbsolutePath());
-                    prefs.setVideoWallpaperOn(true);
-                    rebuild();
-                    if (listener != null) {
-                        listener.onWallpaperChanged();
-                        listener.toast("动态壁纸已切换为 " + f.getName());
+        final int cols = 4;
+        for (int i = 0; i < vids.size(); i += cols) {
+            LinearLayout row = Ui.row(c);
+            for (int j = 0; j < cols; j++) {
+                int idx = i + j;
+                if (idx >= vids.size()) {
+                    row.addView(Ui.spacer(c), Ui.lpm(0, 1, 1f, j == 0 ? 0 : 10, 0, 0, 0));
+                    continue;
+                }
+                final File f = vids.get(idx);
+                boolean cur = on && f.getAbsolutePath().equals(path);
+                FrameLayout box = Ui.frame(c);
+                box.setBackground(Ui.glass(12f, cur ? 0x3D4DA3FF : 0x14FFFFFF,
+                        cur ? Palette.ACC : 0x1FFFFFFF));
+                LinearLayout col = Ui.col(c);
+                col.setGravity(Gravity.CENTER);
+                box.addView(col, new FrameLayout.LayoutParams(
+                        LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+                col.addView(Ui.icon(c, IconPaths.PLAY, 22, Palette.TX),
+                        Ui.lpm(22, 22, 0, 0, 8, 0, 0));
+                TextView nm = Ui.text(c, f.getName(), 10, Palette.TX, false);
+                nm.setSingleLine(true);
+                nm.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                nm.setGravity(Gravity.CENTER);
+                nm.setAlpha(cur ? 1f : 0.7f);
+                col.addView(nm, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 4, 6, 4, 4));
+                box.setOnClickListener(new OnClickListener() {
+                    public void onClick(View v) {
+                        prefs.setVideoWallpaper(f.getAbsolutePath());
+                        prefs.setVideoWallpaperOn(true);
+                        rebuild();
+                        if (listener != null) {
+                            listener.onWallpaperChanged();
+                            listener.toast("动态壁纸已切换为 " + f.getName());
+                        }
                     }
-                }
-            });
-            /* 点=切换已经占用了手势，删除走长按（v1.0.3，用户要求）。 */
-            box.setOnLongClickListener(new View.OnLongClickListener() {
-                public boolean onLongClick(View v) {
-                    confirmDeleteVideo(f);
-                    return true;
-                }
-            });
-            videoLib.addView(box, Ui.lpm(196, LayoutParams.WRAP_CONTENT, 0f, i == 0 ? 0 : 10, 0, 0, 0));
+                });
+                /* 点=切换已经占用了手势，删除走长按（v1.0.3，用户要求）。 */
+                box.setOnLongClickListener(new View.OnLongClickListener() {
+                    public boolean onLongClick(View v) {
+                        confirmDeleteVideo(f);
+                        return true;
+                    }
+                });
+                row.addView(box, Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, j == 0 ? 0 : 10, 0, 0, 0));
+            }
+            videoLib.addView(row, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                    0, 0, i == 0 ? 0 : 10, 0, 0));
         }
     }
 
@@ -497,7 +565,11 @@ public class WallpaperPage extends Page {
     }
 
     private static boolean isVideoFile(File f) {
-        return f != null && f.isFile() && f.getName().toLowerCase().endsWith(".mp4");
+        if (f == null || !f.isFile()) return false;
+        if (WallpaperStore.isVideoFileExt(f.getName())) return true;
+        /* 实况图 JPG：同目录有配套动态文件才列入，否则按静态图片处理。 */
+        return WallpaperStore.isImageFileExt(f.getName())
+                && WallpaperStore.findLivePhotoCompanion(f) != null;
     }
 
     /** 体积文案：1MB 以下给 KB，否则一位小数。直接整除会让 0.8MB 显示成「0MB」。 */
@@ -572,7 +644,7 @@ public class WallpaperPage extends Page {
                     LayoutParams.WRAP_CONTENT, 0, 0, 0, 6, 0));
         }
         if (subDirs.isEmpty() && vids.isEmpty()) {
-            videoPickerList.addView(Ui.text(c, "此目录没有 MP4，可用「返回上级」换目录",
+            videoPickerList.addView(Ui.text(c, "此目录没有视频，可用「返回上级」换目录",
                     13, Palette.TX, false),
                     Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 18, 0, 0));
         }
@@ -632,7 +704,7 @@ public class WallpaperPage extends Page {
                         Context cc = getContext();
                         videoPickerList.removeAllViews();
                         if (found.isEmpty()) {
-                            TextView t = Ui.text(cc, "没找到 MP4。插上 U 盘后点上面的「U 盘」，"
+                            TextView t = Ui.text(cc, "没找到视频。插上 U 盘后点上面的「U 盘」，"
                                     + "或把视频放到车机的「下载 / 相册 / 视频」里。", 13, Palette.TX, false);
                             t.setAlpha(0.6f);
                             t.setLineSpacing(0, 1.5f);
@@ -641,7 +713,7 @@ public class WallpaperPage extends Page {
                             return;
                         }
                         if (videoPickerPath != null) {
-                            videoPickerPath.setText("找到 " + found.size() + " 个 MP4");
+                            videoPickerPath.setText("找到 " + found.size() + " 个视频");
                         }
                         for (File f : found) {
                             videoPickerList.addView(videoRow(cc, f), Ui.lpm(LayoutParams.MATCH_PARENT,
@@ -702,23 +774,41 @@ public class WallpaperPage extends Page {
     /** 校验 → 复制进车机存储 → 启用。全过程在后台线程，失败原因原样报给用户。 */
     private void applyVideo(final String src) {
         final Context app = getContext().getApplicationContext();
-        if (listener != null) listener.toast("正在校验并导入视频…");
+        if (listener != null) listener.toast("正在校验并导入…");
         new Thread(new Runnable() {
             public void run() {
-                String reason = WallpaperStore.probeVideo(src);
+                /* 实况图 JPG：取同目录配套动态文件作为动态壁纸；找不到配套文件则提示。 */
+                String videoSrc = src;
+                if (WallpaperStore.isImageFileExt(src)) {
+                    File companion = WallpaperStore.findLivePhotoCompanion(new File(src));
+                    if (companion == null) {
+                        main.post(new Runnable() {
+                            public void run() {
+                                if (listener != null) {
+                                    listener.toast("未找到与该实况图配套的动态文件");
+                                }
+                            }
+                        });
+                        return;
+                    }
+                    videoSrc = companion.getAbsolutePath();
+                }
+                String reason = WallpaperStore.probeVideo(videoSrc);
                 String local = null;
-                if (reason == null) local = WallpaperStore.importVideo(app, src);
+                if (reason == null) local = WallpaperStore.importVideo(app, videoSrc);
                 final String fLocal = local;
                 final String fReason = reason;
                 main.post(new Runnable() {
                     public void run() {
                         if (fLocal == null) {
+                            Log.w("WP", "video import rejected: " + fReason + " src=" + src);
                             if (listener != null) {
                                 listener.toast(fReason != null ? ("不能用：" + fReason)
                                         : "导入失败：视频没能写进车机存储");
                             }
                             return;
                         }
+                        Log.i("WP", "video imported ok: " + fLocal);
                         prefs.setVideoWallpaper(fLocal);
                         prefs.setVideoWallpaperOn(true);
                         if (videoPicker != null) videoPicker.setVisibility(GONE);
@@ -824,7 +914,7 @@ public class WallpaperPage extends Page {
         ArrayList<String> list = prefs.getWallpaperList();
 
         if (list.isEmpty()) {
-            TextView empty = Ui.text(c, "还没有导入图片。点右上「＋ 添加壁纸」从车机或 U 盘选。",
+            TextView empty = Ui.text(c, "还没有导入图片。点「添加壁纸」从车机或 U 盘选。",
                     12, Palette.TX, false);
             empty.setAlpha(0.45f);
             empty.setLineSpacing(0, 1.6f);
@@ -930,6 +1020,9 @@ public class WallpaperPage extends Page {
         panel.setBackground(Ui.glass(20f, 0xF20D1018, 0x28FFFFFF));
         panel.setPadding(30, 24, 30, 24);
         panel.setGravity(Gravity.CENTER);
+        /* 面板按 wrap 会被最宽的文字行收窄，导致双按钮排不下、第二个被压成 0 宽；
+         * 给足双按钮并排的最小宽度。 */
+        panel.setMinimumWidth(300);
 
         panel.addView(Ui.text(c, "删除这张壁纸？", 17, Palette.TX, true));
 
@@ -980,20 +1073,20 @@ public class WallpaperPage extends Page {
         deleteOverlay = scrim;
     }
 
-    private static LinearLayout confirmBtn(Context c, String label, int fill, int fg,
-                                           OnClickListener l) {
-        LinearLayout btn = Ui.row(c);
-        btn.setGravity(Gravity.CENTER);
-        android.graphics.drawable.GradientDrawable bg =
-                new android.graphics.drawable.GradientDrawable();
-        bg.setCornerRadius(20f);
-        bg.setColor(fill);
-        bg.setStroke(2, 0x33FFFFFF);
-        btn.setBackground(bg);
-        btn.setPadding(26, 12, 26, 12);
-        btn.addView(Ui.text(c, label, 16, fg, true));
-        btn.setOnClickListener(l);
-        return btn;
+    /**
+     * 确认弹窗按钮：直接用 TextView 当按钮（和壁纸模式 chips 同一套写法）。
+     * 原先 LinearLayout 套 TextView，在这台车机 ROM 上第二个按钮会被量成 0 宽、
+     * 文字被挤没，去掉嵌套层后文字按内容宽度正常排布。
+     */
+    private static TextView confirmBtn(Context c, String label, int fill, int fg,
+                                        OnClickListener l) {
+        TextView t = Ui.text(c, label, 16, fg, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(Ui.glass(20f, fill, 0x33FFFFFF));
+        t.setPadding(26, 12, 26, 12);
+        t.setMinimumWidth(96);
+        t.setOnClickListener(l);
+        return t;
     }
 
     private void dismissDeleteOverlay() {
@@ -1052,6 +1145,9 @@ public class WallpaperPage extends Page {
         panel.setBackground(Ui.glass(20f, 0xF20D1018, 0x28FFFFFF));
         panel.setPadding(30, 24, 30, 24);
         panel.setGravity(Gravity.CENTER);
+        /* 面板按 wrap 会被最宽的文字行收窄，导致双按钮排不下、第二个被压成 0 宽；
+         * 给足双按钮并排的最小宽度。 */
+        panel.setMinimumWidth(300);
 
         panel.addView(Ui.text(c, "删除这个视频？", 17, Palette.TX, true));
 

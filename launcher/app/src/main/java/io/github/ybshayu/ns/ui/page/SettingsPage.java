@@ -20,6 +20,7 @@ import io.github.ybshayu.ns.data.Health;
 import io.github.ybshayu.ns.data.Prefs;
 import io.github.ybshayu.ns.data.WeatherCities;
 import io.github.ybshayu.ns.diag.FlightLog;
+import io.github.ybshayu.ns.ui.AlphaSlider;
 import io.github.ybshayu.ns.ui.Palette;
 import io.github.ybshayu.ns.ui.Ui;
 
@@ -42,6 +43,10 @@ public class SettingsPage extends Page {
         /** v1.0.2 第 6 项：主页锁定开关变了，Activity 立即生效。 */
         void onHomeLockChanged();
         void onColorsChanged();
+        /** v1.0.5：导航卡不透明度变了（轻量刷新，不走整页换色）。 */
+        void onNavAlphaChanged();
+        /** 普通卡片不透明度变了（天气 / 音乐 / 胎压 / Dock 等）。 */
+        void onCardAlphaChanged();
         void onWeatherCity(int adcode, String name);
         void onWeatherRefresh();
         void toast(String msg);
@@ -95,6 +100,12 @@ public class SettingsPage extends Page {
 
     private Prefs prefs;
     private Listener listener;
+    /** v1.0.5：导航卡不透明度的百分比文字。 */
+    private TextView navAlphaVal;
+    private AlphaSlider navAlphaSlider;
+    /** 普通卡片不透明度的百分比文字与滑块。 */
+    private TextView cardAlphaVal;
+    private AlphaSlider cardAlphaSlider;
     /** v2.0.2：设置页“关于/更新记录”浮层。 */
     private View changelogOverlay;
 
@@ -286,6 +297,14 @@ public class SettingsPage extends Page {
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         wrap.addView(rs, Ui.lpm(0, LayoutParams.MATCH_PARENT, 1.15f, 8, 0, 0, 0));
 
+        /* v1.0.5：导航卡不透明度（用户 2026-12-17 要求，放在颜色自定义上方） */
+        right.addView(navAlphaSection(c), Ui.lpm(LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 0, 0, 14));
+
+        /* 普通卡片不透明度（天气 / 音乐 / 胎压 / Dock 等），与导航卡互不影响 */
+        right.addView(cardAlphaSection(c), Ui.lpm(LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 0, 0, 14));
+
         LinearLayout titleRow = Ui.row(c);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         titleRow.addView(Ui.text(c, "颜色自定义", 17, Palette.TX, true));
@@ -316,6 +335,94 @@ public class SettingsPage extends Page {
 
     private static String logLabel(FlightLog fl) {
         return "飞行日志：" + (fl.isLogEnabled() ? "开" : "关");
+    }
+
+    /* ---------- 导航卡不透明度（v1.0.5） ---------- */
+
+    private View navAlphaSection(Context c) {
+        FrameLayout box = panel(c);
+        LinearLayout col = Ui.col(c);
+        box.addView(col, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        int cur = prefs != null ? prefs.getNavCardPct() : Palette.navCardPct();
+
+        LinearLayout head = Ui.row(c);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(Ui.text(c, "导航卡不透明度", 14, Palette.TX, true));
+        head.addView(Ui.spacer(c));
+        navAlphaVal = Ui.text(c, cur + "%", 13, Palette.TX, true);
+        navAlphaVal.setAlpha(0.75f);
+        head.addView(navAlphaVal);
+        col.addView(head, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        final AlphaSlider sb = new AlphaSlider(c);
+        sb.setPct(cur);
+        navAlphaSlider = sb;
+        sb.setOnChange(new AlphaSlider.OnChange() {
+            public void onChanged(int pct, boolean fromUser) {
+                Palette.setNavCardPct(pct);
+                navAlphaVal.setText(pct + "%");
+                if (listener != null) listener.onNavAlphaChanged();
+            }
+
+            public void onReleased(int pct) {
+                if (prefs != null) prefs.setNavCardPct(pct);
+            }
+        });
+        col.addView(sb, Ui.lpm(LayoutParams.MATCH_PARENT, 46, 0, 0, 6, 0, 2));
+
+        TextView hint = Ui.text(c, "拖动即时生效。只影响导航模块：信息页整张导航卡 + "
+                + "卡片页的红绿灯卡 / 车速卡 / 车道卡；天气、音乐、胎压、Dock 不变。",
+                11, Palette.TX2, false);
+        hint.setAlpha(0.45f);
+        hint.setLineSpacing(0, 1.5f);
+        col.addView(hint, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        return box;
+    }
+
+    /* ---------- 普通卡片不透明度 ---------- */
+
+    private View cardAlphaSection(Context c) {
+        FrameLayout box = panel(c);
+        LinearLayout col = Ui.col(c);
+        box.addView(col, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        int cur = prefs != null ? prefs.getCardPct() : Palette.cardPct();
+
+        LinearLayout head = Ui.row(c);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(Ui.text(c, "卡片不透明度", 14, Palette.TX, true));
+        head.addView(Ui.spacer(c));
+        cardAlphaVal = Ui.text(c, cur + "%", 13, Palette.TX, true);
+        cardAlphaVal.setAlpha(0.75f);
+        head.addView(cardAlphaVal);
+        col.addView(head, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        final AlphaSlider sb = new AlphaSlider(c);
+        sb.setPct(cur);
+        cardAlphaSlider = sb;
+        sb.setOnChange(new AlphaSlider.OnChange() {
+            public void onChanged(int pct, boolean fromUser) {
+                Palette.setCardPct(pct);
+                cardAlphaVal.setText(pct + "%");
+                if (listener != null) listener.onCardAlphaChanged();
+            }
+
+            public void onReleased(int pct) {
+                if (prefs != null) prefs.setCardPct(pct);
+            }
+        });
+        col.addView(sb, Ui.lpm(LayoutParams.MATCH_PARENT, 46, 0, 0, 6, 0, 2));
+
+        TextView hint = Ui.text(c, "拖动即时生效。影响天气、音乐、胎压等普通卡片与 Dock；"
+                + "导航模块的卡片请用上方「导航卡不透明度」。",
+                11, Palette.TX2, false);
+        hint.setAlpha(0.45f);
+        hint.setLineSpacing(0, 1.5f);
+        col.addView(hint, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        return box;
     }
 
     /* ---------- 颜色分组 ---------- */
@@ -1084,6 +1191,16 @@ public class SettingsPage extends Page {
         setToggleState(switches[1], p.getNavInfoOn(0));
         setToggleState(switches[2], p.getNavInfoOn(1));
         setToggleState(switches[3], p.getHomeLock());
+        /* v1.0.5：构造期 prefs 还没注入，这里把滑块对到存下来的值。 */
+        int navPct = p.getNavCardPct();
+        Palette.setNavCardPct(navPct);
+        if (navAlphaSlider != null) navAlphaSlider.setPct(navPct);
+        if (navAlphaVal != null) navAlphaVal.setText(navPct + "%");
+
+        int cardPct = p.getCardPct();
+        Palette.setCardPct(cardPct);
+        if (cardAlphaSlider != null) cardAlphaSlider.setPct(cardPct);
+        if (cardAlphaVal != null) cardAlphaVal.setText(cardPct + "%");
         refreshSwatches();
         refreshCityChips();
     }

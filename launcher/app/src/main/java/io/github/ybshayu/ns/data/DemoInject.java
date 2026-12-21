@@ -42,6 +42,8 @@ public final class DemoInject {
     private static long stopAtMs = -1;
     /** v2.4.2：>0 表示到点后模拟「车停下」（车速归零），用来验证停车退出。 */
     private static long parkAtMs = -1;
+    /** v1.0.6：巡航演示 —— 只灌 60021 路名，不灌目的地/引导/车道/路况。 */
+    private static boolean cruise;
 
     private DemoInject() {
     }
@@ -62,10 +64,21 @@ public final class DemoInject {
      * @param parkSecAfter 多少秒后模拟停车（车速归零），0 = 不停车
      */
     public static void start(final DataHub hub, final int stopSecAfter, final int parkSecAfter) {
+        start(hub, stopSecAfter, parkSecAfter, false);
+    }
+
+    /**
+     * @param stopSecAfter 多少秒后停止注入导航内容（继续模拟行驶），0 = 一直注入
+     * @param parkSecAfter 多少秒后模拟停车（车速归零），0 = 不停车
+     * @param cruiseOnly   true = 巡航演示（无目的地：只有 60021 路名 + 红绿灯）
+     */
+    public static void start(final DataHub hub, final int stopSecAfter, final int parkSecAfter,
+                             final boolean cruiseOnly) {
         if (handler != null) return;
         t0 = SystemClock.elapsedRealtime();
         stopAtMs = stopSecAfter > 0 ? stopSecAfter * 1000L : -1;
         parkAtMs = parkSecAfter > 0 ? parkSecAfter * 1000L : -1;
+        cruise = cruiseOnly;
         handler = new Handler(Looper.getMainLooper());
         handler.post(new Runnable() {
             public void run() {
@@ -101,6 +114,16 @@ public final class DemoInject {
         hub.car.speed = 45;
         hub.car.acc = true;
         hub.car.updatedMs = now;
+
+        /* v1.0.6：巡航演示 —— 只有 60021 路名（高德开着但没设目的地）。
+         * 不灌 updateGuide / lanes / tmc，界面就该是巡航态：导航条「路名 + 巡航中」，
+         * 车道行与路况条都不出现。 */
+        if (cruise) {
+            hub.updateCruiseRoad("人民中路");
+            int lft = 32 - (int) ((el / 1000) % 32);
+            hub.updateTrafficLight(1, lft, 0, 2, 0);
+            return;
+        }
 
         /* ---- 1. 导航引导：右转进春熙路，前方 500m ---- */
         hub.updateGuide(

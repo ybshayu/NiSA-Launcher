@@ -159,15 +159,17 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
         ArrayList<String> quick = prefs != null ? prefs.getQuickApps() : new ArrayList<String>();
         for (int row = 0; row < 2; row++) {
             LinearLayout r = Ui.row(c);
+            r.setGravity(Gravity.TOP | Gravity.START);
             for (int colIdx = 0; colIdx < 2; colIdx++) {
                 int slot = row * 2 + colIdx;
                 String pkg = slot < quick.size() ? quick.get(slot) : "";
-                r.addView(tile(c, slot, pkg),
-                        Ui.lpm(TILE, TILE, 0, 0, colIdx == 0 ? 0 : GAP, 0, 0));
+                LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                        0, TILE, 1f);
+                tp.setMargins(colIdx == 0 ? 0 : GAP, 0, 0, 0);
+                r.addView(tile(c, slot, pkg), tp);
             }
-            LinearLayout.LayoutParams lp = Ui.lpm(LayoutParams.MATCH_PARENT,
-                    LayoutParams.WRAP_CONTENT, 0, 0, row == 0 ? 0 : GAP, 0, 0);
-            grid.addView(r, lp);
+            grid.addView(r, Ui.lpm(LayoutParams.MATCH_PARENT, TILE,
+                    0, 0, row == 0 ? 0 : GAP, 0, 0));
         }
     }
 

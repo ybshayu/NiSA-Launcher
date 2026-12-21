@@ -34,6 +34,7 @@ import io.github.ybshayu.ns.ui.page.ScenarioPage;
 import io.github.ybshayu.ns.ui.page.SettingsPage;
 import io.github.ybshayu.ns.ui.page.WallpaperPage;
 
+import java.io.File;
 import java.util.Calendar;
 
 /**
@@ -255,8 +256,11 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         if (getIntent() != null && getIntent().getBooleanExtra("demo", false)) {
             int stopSec = getIntent().getIntExtra("demoStopSec", 0);
             int parkSec = getIntent().getIntExtra("demoParkSec", 0);
-            io.github.ybshayu.ns.data.DemoInject.start(hub, stopSec, parkSec);
+            /* `--ez demoCruise true`：不开目的地、只跑巡航（60021 路名）时的样子。 */
+            boolean cruise = getIntent().getBooleanExtra("demoCruise", false);
+            io.github.ybshayu.ns.data.DemoInject.start(hub, stopSec, parkSec, cruise);
             hub.logPublic("DEMO", "演示数据已注入（仅本次进程，重启即恢复真实数据）"
+                    + (cruise ? "；巡航模式（无目的地）" : "")
                     + (stopSec > 0 ? "；" + stopSec + " 秒后模拟广播断流（车速保持）" : ""));
         }
 
@@ -311,6 +315,40 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                                 }
                             }
                         }, 900);
+            } else if (pg == 98) {
+                /* 98 = 壁纸页 + 直接导入 videoPath 指定的视频（调试用，绕过被拦的点击） */
+                final String vp = getIntent().getStringExtra("videoPath");
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        new Runnable() {
+                            public void run() {
+                                showPage(PAGE_WALLPAPER);
+                                if (pages[PAGE_WALLPAPER] instanceof WallpaperPage) {
+                                    ((WallpaperPage) pages[PAGE_WALLPAPER]).debugImportVideo(vp);
+                                }
+                            }
+                        }, 900);
+            } else if (pg == 97) {
+                /* 97 = 壁纸页 + 删除当前已导入视频（调试用，绕过被拦的点击） */
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        new Runnable() {
+                            public void run() {
+                                showPage(PAGE_WALLPAPER);
+                                if (pages[PAGE_WALLPAPER] instanceof WallpaperPage) {
+                                    ((WallpaperPage) pages[PAGE_WALLPAPER]).debugDeleteCurrentVideo();
+                                }
+                            }
+                        }, 900);
+            } else if (pg == 96) {
+                /* 96 = 壁纸页 + 弹出视频删除确认框（调试用，核对弹窗布局） */
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        new Runnable() {
+                            public void run() {
+                                showPage(PAGE_WALLPAPER);
+                                if (pages[PAGE_WALLPAPER] instanceof WallpaperPage) {
+                                    ((WallpaperPage) pages[PAGE_WALLPAPER]).debugOpenVideoDelete();
+                                }
+                            }
+                        }, 900);
             }
         }
 
@@ -340,11 +378,12 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
 
         buildUi();
 
-        /* 验收辅助：adb shell am start --ei page 1 可直接进信息页（不影响正常启动）。 */
+        /* 验收辅助：adb shell am start --ei page 1 可直接进信息页（不影响正常启动）。
+         * v1.0.4：极简页删除后主页只剩 0 / 1，传 2 会被 setPage clamp 回 0。 */
         int forcePage = getIntent() != null ? getIntent().getIntExtra("page", -1) : -1;
         if (forcePage >= 0 && forcePage <= 2) {
             home.setPage(forcePage, false);
-            prefs.setHomePage(forcePage);
+            prefs.setHomePage(home.pageIndex());
             /* v2.7.15：setPage(..., false) 不触发 onPageChanged，Dock 会停在初始 GONE。
              * 之前用这个调试入口验「信息页要有 Dock」会得到假结论（以为回归了），
              * 必须在这里补一次 —— 正常滑页路径由 onPageChanged 负责。 */
@@ -434,6 +473,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
 
         /* 用户自定义配色：默认全 0，等于规范原样 */
         Palette.loadUserColors(prefs.getUserColors());
+        /* v1.0.5：导航卡不透明度（100 = 设计原样） */
+        Palette.setNavCardPct(prefs.getNavCardPct());
+        /* 普通卡片不透明度（天气 / 音乐 / 胎压 / Dock 等） */
+        Palette.setCardPct(prefs.getCardPct());
 
         /* v2.1.0：车道推荐已改成只信 13012 的 trafficLaneAdvised，
          * 不再需要后台扫描 84 张 land_N 图片判断“红色占比”，启动时省掉这次扫描。 */
@@ -837,6 +880,16 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         stp.setListener(new SettingsPage.Listener() {
             public void onColorsChanged() {
                 applyColors();
+            }
+
+            /** v1.0.5：导航卡不透明度，只重设那几块卡底，不跑整页换色。 */
+            public void onNavAlphaChanged() {
+                if (home != null) home.applyNavAlpha();
+            }
+
+            /** 普通卡片不透明度（天气 / 音乐 / 胎压 / Dock 等），重打普通卡底。 */
+            public void onCardAlphaChanged() {
+                retintRegularCards();
             }
 
             /** v2.4.4：两个「显示导航信息」开关，改完立刻生效。 */
@@ -1588,6 +1641,23 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         for (Page p : pages) {
             if (p != null) Ui.retintCards(p, Palette.card(), Palette.CARD_BD);
         }
+        /* Dock 与普通卡片共用底色，跟着重打一次。 */
+        if (dock != null) dock.applyCardAlpha();
+        /* v1.0.5：昼夜切换后导航卡玻璃底的颜色也会变，跟着重设一次。 */
+        home.applyNavAlpha();
+        /* v1.0.5：极简页三张卡的卡底也跟着「卡片底色」色板（含昼夜那份）走。 */
+        home.applyCardBg();
+    }
+
+    /** 普通卡片（天气 / 音乐 / 胎压 / Dock 等）不透明度变化后，重打普通卡底；导航卡底不受影响。 */
+    private void retintRegularCards() {
+        if (home != null) Ui.retintCards(home, Palette.card(), Palette.CARD_BD);
+        for (Page p : pages) {
+            if (p != null) Ui.retintCards(p, Palette.card(), Palette.CARD_BD);
+        }
+        if (dock != null) dock.applyCardAlpha();
+        /* v1.0.5：极简页三张卡的卡底也跟随这个滑块。 */
+        if (home != null) home.applyCardAlpha();
     }
 
     /**
@@ -1825,7 +1895,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                             && !homeLocked()
                             && (quickPanel == null || !quickPanel.isShowing())) {
                         pageFired = true;
-                        /* v1.9.16：三页循环——左滑下一页、右滑上一页，两端自动绕回。 */
+                        /* v1.9.16：主页之间循环——左滑下一页、右滑上一页，两端自动绕回。
+                         * v2.10.0：极简页恢复，三个主页循环（卡片页 / 信息页 / 极简页）。 */
                         int np = (home.pageIndex() + (dx < 0 ? 1 : -1) + 3) % 3;
                         home.setPage(np, true);
                         return true;
@@ -1835,7 +1906,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                     float dx2 = ev.getX() - pageDownX;
                     float dy2 = ev.getY() - pageDownY;
                     float need2 = gestureW > 0 ? gestureW * 0.12f : SWIPE_MIN;
-                    if (Math.abs(dx2) > need2 && Math.abs(dx2) > Math.abs(dy2) * 1.6f) {
+                    /* 设置页右滑会跳进场景助手页，用户要求屏蔽这个方向（设置页左滑本就到边界出不去）。 */
+                    boolean settingsRight = current == PAGE_SETTINGS && dx2 > 0;
+                    if (Math.abs(dx2) > need2 && Math.abs(dx2) > Math.abs(dy2) * 1.6f
+                            && !settingsRight) {
                         pageFired = true;
                         int next = current + (dx2 < 0 ? 1 : -1);
                         if (next >= 0 && next < PAGE_COUNT) showPage(next);

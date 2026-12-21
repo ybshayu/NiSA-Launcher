@@ -72,8 +72,10 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
     private final Prefs prefs;
     private Listener listener;
 
-    private int cols = 2;
-    private int page;
+    /** 时钟 / 日期 / 天气这一块统一用白字（用户 2026-12-21 要求）。 */
+    private static final int C_WHITE = 0xFFFFFFFF;
+
+    private int cols = 2;    private int page;
     private int builtW = -1;
     private int builtH = -1;
     private float sc = 1f;
@@ -92,10 +94,9 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         this.prefs = prefs;
         setBackground(new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                io.github.ybshayu.ns.ui.minim.MinimSkin.night()
-                        ? new int[]{0xFF202A38, 0xFF263140}
-                        : new int[]{0xFFFFFFFF, 0xFFFBFAFA}));
-        MinimSkin.tintCardBg(this);   // v2.8.2 昼间雾灰
+                new int[]{0xFFFFFFFF, 0xFFFBFAFA}));
+        /* 卡底颜色（设置页「卡片底色」）+ 不透明度（「卡片不透明度」）一起重打。 */
+        applyCardBg();
 
         LinearLayout col = Ui.col(c);
         col.setPadding(20, 16, 20, 12);
@@ -107,18 +108,18 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         /* 时间块：大时钟 + 日期，整体居中，纵向撑满上半区 */
         LinearLayout timeBlock = Ui.col(c);
         timeBlock.setGravity(Gravity.CENTER);
-        clock = Ui.text(c, "--:--", 96, MinimSkin.tx(), true);
+        clock = Ui.text(c, "--:--", 96, C_WHITE, true);
         clock.setIncludeFontPadding(false);
         clock.setGravity(Gravity.CENTER);   // v1.9.27：该 View 是整行宽，必须自己居中
         timeBlock.addView(clock);
-        date = Ui.text(c, "", 28, MinimSkin.tx(), true);
+        date = Ui.text(c, "", 28, C_WHITE, true);
         date.setSingleLine(true);
         date.setEllipsize(android.text.TextUtils.TruncateAt.END);
         /* v2.0.0：定位城市和日期同一行，避免在时间块里再加一行把卡片挤爆。 */
         LinearLayout dateRow = Ui.row(c);
         dateRow.setGravity(Gravity.CENTER_VERTICAL);
         dateRow.addView(date);
-        location = Ui.text(c, "", 18, MinimSkin.tx2(), false);
+        location = Ui.text(c, "", 18, C_WHITE, false);
         location.setSingleLine(true);
         location.setEllipsize(android.text.TextUtils.TruncateAt.END);
         location.setMaxWidth(100);
@@ -136,12 +137,12 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         wxIco = new ImageView(c);
         wxIco.setScaleType(ImageView.ScaleType.FIT_CENTER);
         wrow.addView(wxIco, Ui.lp(72, 72));
-        temp = Ui.text(c, "--", 84, MinimSkin.tx(), true);
+        temp = Ui.text(c, "--", 84, C_WHITE, true);
         temp.setIncludeFontPadding(false);
         wrow.addView(temp, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 12, 0, 0, 0));
-        tempUnit = Ui.text(c, "℃", 24, MinimSkin.tx2(), false);
+        tempUnit = Ui.text(c, "℃", 24, C_WHITE, false);
         wrow.addView(tempUnit);
-        wx = Ui.text(c, "", 30, MinimSkin.tx2(), false);
+        wx = Ui.text(c, "", 30, C_WHITE, false);
         wx.setSingleLine(true);
         wx.setIncludeFontPadding(false);
         wrow.addView(wx, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 12, 0, 0, 0));
@@ -149,7 +150,7 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
 
         LinearLayout mrow = Ui.row(c);
         mrow.setGravity(Gravity.CENTER_VERTICAL);
-        meta = Ui.text(c, "点天气可手动刷新", 18, MinimSkin.tx3(), false);
+        meta = Ui.text(c, "点天气可手动刷新", 18, C_WHITE, false);
         meta.setSingleLine(true);
         meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
         meta.setPadding(0, 4, 0, 4);
@@ -162,7 +163,7 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
          * 原来用“meta + spacer + update”，卡片稍窄时 meta 会被挤出卡片左缘
          * （换槽后看到的“北”字缺失就是这条路径）。 */
         mrow.addView(meta, Ui.lp(0, LayoutParams.WRAP_CONTENT, 1f));
-        update = Ui.text(c, "", 18, MinimSkin.tx3(), false);
+        update = Ui.text(c, "", 18, C_WHITE, false);
         update.setSingleLine(true);
         update.setEllipsize(android.text.TextUtils.TruncateAt.END);
         mrow.addView(update);
@@ -187,6 +188,11 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         col.addView(dots, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 2, 0, 2));
 
         repo.addListener(this);
+    }
+
+    /** 卡底颜色 / 不透明度一起重打（设置页「卡片底色」「卡片不透明度」）。 */
+    public void applyCardBg() {
+        MinimSkin.applyCardBg(this, 0xFFFFFFFF, 0xFFFBFAFA, 0xFF202A38, 0xFF263140);
     }
 
     public void setListener(Listener l) {
@@ -254,8 +260,8 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         /* 天气图标：IconPaths 矢量（高德 weather_code 映射，与其它页同源）。
          * 走 Vec.minim（1.7 描边 + 昼夜取色），与其它主页渲染参数一致；
          * 早先手写版本线宽被缩放系数二次放大、颜色缺失，看起来又黑又粗。 */
-        wxIco.setImageBitmap(Vec.minim(io.github.ybshayu.ns.ui.IconPaths.weather(w.usable() ? w.code : -1),
-                72, MinimSkin.tx(), MinimSkin.tx()));
+        wxIco.setImageBitmap(weatherIcon(w.usable() ? w.code : -1, 72,
+                MinimSkin.night() ? 0xFFFFD37A : Palette.AMB));
         if (w.usable()) {
             Ui.setText(temp, String.valueOf(w.temp));
             tempUnit.setVisibility(VISIBLE);
@@ -517,4 +523,28 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
             }
         }
     }
-}
+
+    /**
+     * 天气图标：24 设计空间的 path 等比缩放铺满 size 方框，再按缩放比例定线宽。
+     * （Vec.bitmap 只把 path 画在原点上、不缩放，72 的槽位里只剩一个又小又黑的图形，
+     *  颜色也用了正文的深色 tx()，所以看起来"又黑又粗"。这里改成琥珀色 + 足尺寸。）
+     */
+    private static Bitmap weatherIcon(int code, int size, int color) {
+        Path p = io.github.ybshayu.ns.ui.PathParser.parse(IconPaths.weather(code));
+        float inset = 3f;
+        float scale = (size - inset * 2f) / IconPaths.VB;
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        m.setScale(scale, scale);
+        m.postTranslate(inset, inset);
+        p.transform(m);
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(bmp);
+        Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        pt.setColor(color);
+        pt.setStyle(Paint.Style.STROKE);
+        pt.setStrokeWidth(Math.max(2f, IconPaths.STROKE * scale * 0.65f));
+        pt.setStrokeCap(Paint.Cap.ROUND);
+        pt.setStrokeJoin(Paint.Join.ROUND);
+        cv.drawPath(p, pt);
+        return bmp;
+    }}

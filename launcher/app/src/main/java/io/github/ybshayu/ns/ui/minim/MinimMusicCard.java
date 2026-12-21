@@ -37,6 +37,7 @@ public class MinimMusicCard extends RoundedCard {
     }
 
     private final FrameLayout coverBox;
+    private final MinimVinylView vinyl;
     private final TextView title;
     private final TextView artist;
     private final LinearLayout srcRow;
@@ -68,10 +69,9 @@ public class MinimMusicCard extends RoundedCard {
         super(c);
         setBackground(new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                io.github.ybshayu.ns.ui.minim.MinimSkin.night()
-                        ? new int[]{0xFF202A38, 0xFF263140}
-                        : new int[]{0xFFFFFFFF, 0xFFFBFAFA}));
-        MinimSkin.tintCardBg(this);   // v2.8.2 昼间雾灰
+                new int[]{0xFFFFFFFF, 0xFFFBFAFA}));
+        /* 卡底颜色（设置页「卡片底色」）+ 不透明度（「卡片不透明度」）一起重打。 */
+        applyCardBg();
 
         LinearLayout col = Ui.col(c);
         col.setPadding(18, 26, 18, 18);
@@ -81,14 +81,11 @@ public class MinimMusicCard extends RoundedCard {
         LinearLayout head = Ui.row(c);
         head.setGravity(Gravity.CENTER_VERTICAL);
 
+        /* 用户 2026-12-21：专辑封面由「圆角方块 + 音符」改为参考图的黑胶唱片（画布自绘，含盘纹与唱臂）。 */
         coverBox = Ui.frame(c);
-        ImageView cover = new ImageView(c);
-        /* 封面占位: 矢量音符(与其它页同源 IconPaths), 底色用皮肤面板色。 */
-        cover.setImageBitmap(Vec.minim(io.github.ybshayu.ns.ui.IconPaths.NOTE,
-                88, 0xFF8FA6C9, 0xFF5A7896));
-        cover.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        coverBox.setBackground(Ui.glass(10f, MinimSkin.panelFill(), MinimSkin.panelBrd()));
-        coverBox.addView(cover, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        vinyl = new MinimVinylView(c);
+        vinyl.setLabelColor(0xFF2F6FED);
+        coverBox.addView(vinyl, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         head.addView(coverBox, Ui.lp(88, 88));
 
         LinearLayout texts = Ui.col(c);
@@ -179,6 +176,11 @@ public class MinimMusicCard extends RoundedCard {
             }
         });
         return b;
+    }
+
+    /** 卡底颜色 / 不透明度一起重打（设置页「卡片底色」「卡片不透明度」）。 */
+    public void applyCardBg() {
+        MinimSkin.applyCardBg(this, 0xFFFFFFFF, 0xFFFBFAFA, 0xFF202A38, 0xFF263140);
     }
 
     public void setListener(Listener l) {

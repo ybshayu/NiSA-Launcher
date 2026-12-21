@@ -45,8 +45,10 @@ public class MusicCard extends LinearLayout {
     }
 
     /** 歌词字号上下限（设计单位 px）：宽档 / 窄档。 */
-    private static final float LYRIC_HI_WIDE = 42f, LYRIC_LO_WIDE = 16f;
-    private static final float LYRIC_HI_COMPACT = 30f, LYRIC_LO_COMPACT = 12f;
+    /* v1.0.4：用户反馈歌词偏大，上限整体收一档（42→36、30→26），下限不动。
+     * 这是自适应字号的上限，长句子本来就会往下缩，所以只影响短句的最优字号。 */
+    private static final float LYRIC_HI_WIDE = 36f, LYRIC_LO_WIDE = 16f;
+    private static final float LYRIC_HI_COMPACT = 26f, LYRIC_LO_COMPACT = 12f;
 
     /* v2.3.6：控制键改成参考图那种「竖条 + 实心三角」。原来的 IconPaths.PREV/NEXT 里
      * 那条竖线是**开放路径**，fill 模式下画不出来（只有三角可见），所以这里自己定义
