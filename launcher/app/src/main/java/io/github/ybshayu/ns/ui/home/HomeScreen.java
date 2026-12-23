@@ -10,6 +10,7 @@ import io.github.ybshayu.ns.data.AppRepo;
 import io.github.ybshayu.ns.data.Prefs;
 import io.github.ybshayu.ns.data.DataHub;
 import io.github.ybshayu.ns.ui.Ui;
+import io.github.ybshayu.ns.ui.minim.Car3DHost;
 import io.github.ybshayu.ns.ui.minim.MinimHome;
 import io.github.ybshayu.ns.ui.minim.MinimPaperView;
 
@@ -57,6 +58,8 @@ public class HomeScreen extends FrameLayout {
         void onWeatherRefresh();
         /** 极简导航卡的 X：结束高德导航（发 10010）。 */
         void onExitNav();
+        /** 极简导航卡车模位的「车色」芯片：打开车模编辑浮层。 */
+        void onOpenCarEditor();
         /** 双页切换完成（0 卡片式 / 1 信息页式），供 Activity 记 prefs。 */
         void onPageChanged(int index);
     }
@@ -222,6 +225,9 @@ public class HomeScreen extends FrameLayout {
             public void onExitNav() {
                 l.onExitNav();
             }
+            public void onOpenCarEditor() {
+                l.onOpenCarEditor();
+            }
             /** 极简卡里的品牌点击：同样走昼夜切换。 */
             public void onBrandClick() {
                 l.onToggleDayNight();
@@ -318,6 +324,11 @@ public class HomeScreen extends FrameLayout {
         pageMinim.rebuild();
         if (pageIndex == 2) pageMinim.onShown();
         minimPaper.invalidate();
+    }
+
+    /** 极简导航卡上的车模位（设置页「车模」浮层的大预览借它的看车页，见 {@link Car3DHost#adoptFrom}）。 */
+    public Car3DHost carHost() {
+        return pageMinim.carHost();
     }
 
     /** v2.3.0：宽度动画的判据从"导航中有内容"改成"有没有音乐在放"。
