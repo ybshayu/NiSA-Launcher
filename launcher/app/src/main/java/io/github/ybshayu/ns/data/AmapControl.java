@@ -69,6 +69,12 @@ public final class AmapControl {
         send(c, 10031, null, null, null);
     }
 
+    /** 高德 9.1 的昼夜和车辆状态接收器可动态注册，按包名投递。 */
+    static Intent request(int key) {
+        return new Intent(ACTION_RECV).setPackage(PKG)
+                .putExtra("KEY_TYPE", key).addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+    }
+
     /**
      * @param key      KEY_TYPE
      * @param intKey   可选的 int extra 名（如 EXTRA_TYPE / DEST）
@@ -77,14 +83,9 @@ public final class AmapControl {
      */
     private static void send(Context c, int key, String intKey, Integer intValue, String flagKey) {
         if (c == null) return;
-        Intent i = new Intent();
-        i.setPackage(PKG);
-        i.setClassName(PKG, RECEIVER);
-        i.setAction(ACTION_RECV);
-        i.putExtra("KEY_TYPE", key);
+        Intent i = request(key).setClassName(PKG, RECEIVER);
         if (intKey != null && intValue != null) i.putExtra(intKey, intValue.intValue());
         if (flagKey != null) i.putExtra(flagKey, 0);
-        i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
         try {
             c.sendBroadcast(i);
         } catch (Throwable ignored) {

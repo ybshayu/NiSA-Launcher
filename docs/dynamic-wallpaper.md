@@ -61,7 +61,7 @@
 
 - API 19 编译和 APK 签名验证通过。新目录 HEAD 为 c3a98c1929c9d94db9d50ddd13e698bcfcb8de2f，所有功能改动均在该提交之上。
 - 四张实况 JPG 的 40 项导入、单视频轨、封面、重复导入、静态/动态分离、昼夜独立、删除及设置持久化检查通过。
-- 小米 M2012K11AC / API 36 上，极简页 H.264 循环持续超过两段 10 秒片长；后台释放、前台恢复、壁纸页释放检查通过。
+- Android 16 手机上，极简页 H.264 循环持续超过两段 10 秒片长；后台释放、前台恢复、壁纸页释放检查通过。
 - NiSA 长按锁定、保持昼夜不变、锁定不中断视频、单击保留锁定、单击切换昼夜视频、长按解锁的 7 项检查通过。
 - 卡片页和信息页均实际唤出上游 QuickPanel。QuickPanel、StrokeTextView、Vec、NavZone、NavPanels、AppsPage、AppRepo、MinimSkin、MinimAppCard、MinimMusicCard、MinimPaperView 共 11 个文件与上游提交逐字节一致。
 - 手机原图校验值不变。P350 播放性能、原车音乐/投屏/倒车共存以及 ACC/车机休眠恢复尚需实车验收。

@@ -39,6 +39,7 @@ public class SettingsPage extends Page {
 
         /** v2.4.4：导航信息显示开关变了，主页要立即生效。 */
         void onNavInfoChanged();
+        void onNaviVoiceVolumeChanged(boolean enabled);
         /** v1.0.2 第 6 项：主页锁定开关变了，Activity 立即生效。 */
         void onHomeLockChanged();
         void onColorsChanged();
@@ -47,8 +48,8 @@ public class SettingsPage extends Page {
         void toast(String msg);
     }
 
-    /* 槽位 0：导航压暗；1：卡片页导航信息；2：信息页导航信息；3：锁定当前主页（v1.0.2） */
-    private final View[] switches = new View[4];
+    /* 槽位 0：导航压暗；1–2：主页导航信息；3：主页锁定；4：导航播报独立音量。 */
+    private final View[] switches = new View[5];
     /** v1.0.2 第 6 项：「锁定当前主页」行的副文字（实时显示当前主页样式）。 */
     private TextView lockDesc;
 
@@ -142,6 +143,8 @@ public class SettingsPage extends Page {
         c1.addView(rowToggle(c, 1, "卡片页显示导航信息", "导航条 · 红绿灯 · 车道 · 路况 · 电子眼"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         c1.addView(rowToggle(c, 2, "信息页显示导航信息", "同上，只影响信息页"),
+                Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        c1.addView(rowToggle(c, 4, "原车导航独立音量", "高德播报时，旋钮和音量键调节导航音量"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         /* v1.0.2 第 6 项：锁定当前主页。开启后左右滑动不再切换主页；
          * 副文字实时显示当前主页样式，用户仍可从设置里的入口主动更换。 */
@@ -542,6 +545,9 @@ public class SettingsPage extends Page {
                 prefs.setHomeLock(on);
                 if (listener != null) listener.onHomeLockChanged();
                 break;
+            case 4:
+                if (listener != null) listener.onNaviVoiceVolumeChanged(on);
+                break;
         }
         if (listener != null) {
             listener.toast("已保存");
@@ -609,7 +615,7 @@ public class SettingsPage extends Page {
         LinearLayout head = Ui.row(c);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(Ui.text(c, "天气城市", 20, Palette.TX, true));
-        TextView hint = Ui.text(c, "高德天气 · 不用 key · 默认自动定位（GPS / 网络）",
+        TextView hint = Ui.text(c, "自动定位使用高德或系统位置",
                 11, Palette.TX, false);
         hint.setAlpha(0.45f);
         head.addView(hint, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
@@ -1006,7 +1012,8 @@ public class SettingsPage extends Page {
             String s = (w.city == null || w.city.length() == 0 ? "" : w.city + " ")
                     + w.temp + "°";
             if (min >= 0) s += " · " + min + " 分钟前";
-            setHealth(healthWeather, s, min > 30 ? Palette.AMB : Palette.GRN);
+            if (w.cached) s += " · 缓存";
+            setHealth(healthWeather, s, w.cached || min > 30 ? Palette.AMB : Palette.GRN);
         } else {
             setHealth(healthWeather, "不可用", Palette.AMB);
         }
@@ -1017,9 +1024,13 @@ public class SettingsPage extends Page {
         if (conn.bluetooth) net += " · 蓝牙开";
         setHealth(healthNet, net, (conn.wifi || conn.hotspot) ? Palette.GRN : Palette.AMB);
 
-        boolean pos = hub.carPos.valid();
-        setHealth(healthGps, pos ? "已定位（高德）" : "无定位",
-                pos ? Palette.GRN : Palette.TX2);
+        long age = android.os.SystemClock.elapsedRealtime() - hub.carPos.updatedMs;
+        boolean pos = hub.carPos.valid() && age >= 0 && age <= 60000L;
+        String position = "暂无高德位置";
+        if (pos) position = "已定位（高德）";
+        else if (w.usable() && !w.cached && "gps".equals(w.source)) position = "天气使用 GPS";
+        else if (w.usable() && !w.cached && "network".equals(w.source)) position = "天气使用系统网络定位";
+        setHealth(healthGps, position, pos ? Palette.GRN : Palette.TX2);
 
         boolean logOn = FlightLog.get(c.getApplicationContext()).isLogEnabled();
         setHealth(healthLog, logOn ? "已开启" : "已关闭",
@@ -1085,6 +1096,7 @@ public class SettingsPage extends Page {
         setToggleState(switches[1], p.getNavInfoOn(0));
         setToggleState(switches[2], p.getNavInfoOn(1));
         setToggleState(switches[3], p.getHomeLock());
+        setToggleState(switches[4], p.getNaviVoiceVolumeFollow());
         refreshSwatches();
         refreshCityChips();
     }
